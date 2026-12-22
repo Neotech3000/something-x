@@ -3,6 +3,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib, GObject
 
+from ..assets import headphone_picture
 from ..bluetooth import BluetoothDevice, BluetoothManager, device_icon_name
 from .device import DevicePage
 
@@ -92,9 +93,16 @@ class HomePage(Gtk.Box):
             chip = Gtk.Button()
             chip.add_css_class("nx-device-chip")
             overlay = Gtk.Overlay()
-            icon = Gtk.Image.new_from_icon_name(device_icon_name(dev))
-            icon.set_pixel_size(22)
-            overlay.set_child(icon)
+            thumb = None
+            if getattr(dev, "is_headphone", False):
+                thumb = headphone_picture(36, 36)
+            if thumb is not None:
+                thumb.set_hexpand(False)
+                overlay.set_child(thumb)
+            else:
+                icon = Gtk.Image.new_from_icon_name(device_icon_name(dev))
+                icon.set_pixel_size(22)
+                overlay.set_child(icon)
             if dev.connected:
                 dot = Gtk.Box()
                 dot.add_css_class("nx-connected-dot")

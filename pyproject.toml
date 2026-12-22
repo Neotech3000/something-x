@@ -37,7 +37,7 @@ where   = ["."]
 include = ["nothing_app*"]
 
 [tool.setuptools.package-data]
-nothing_app = ["data/*.css", "data/*.desktop"]
+nothing_app = ["data/*.css", "data/*.desktop", "data/*.png"]
 
 [project.optional-dependencies]
 dev = ["ruff", "pytest", "pytest-cov"]

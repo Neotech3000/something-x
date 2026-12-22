@@ -23,8 +23,20 @@ def _sans(cr, bold=False):
     )
 
 
+def make_headphone_hero(width: int = 280, height: int = 260) -> Gtk.Widget:
+    """Official Headphone (1) render, with a Cairo fallback if the asset is missing."""
+    from ..assets import headphone_hero
+
+    picture = headphone_hero(width, height)
+    if picture is not None:
+        return picture
+    hero = HeadphoneHero()
+    hero.set_size_request(width, height)
+    return hero
+
+
 class HeadphoneHero(Gtk.DrawingArea):
-    """Industrial squared-cup Headphone (1) hero, inspired by the official app."""
+    """Cairo fallback when the official Headphone (1) asset is unavailable."""
 
     def __init__(self):
         super().__init__()
@@ -102,6 +114,8 @@ class EarbudHero(Gtk.DrawingArea):
         self._right = -1
 
     def update(self, left: int = -1, right: int = -1):
+        if (left, right) == (self._left, self._right):
+            return
         self._left, self._right = left, right
         self.queue_draw()
 
@@ -133,6 +147,8 @@ class BatteryBar(Gtk.DrawingArea):
         self._pct = -1
 
     def set_percent(self, pct: int):
+        if pct == self._pct:
+            return
         self._pct = pct
         self.queue_draw()
 
@@ -173,7 +189,10 @@ class EqDial(Gtk.DrawingArea):
         self.add_controller(click)
 
     def set_values(self, bass: int, mid: int, treble: int):
-        self._values = {"Bass": bass, "Mid": mid, "Treble": treble}
+        values = {"Bass": bass, "Mid": mid, "Treble": treble}
+        if values == self._values:
+            return
+        self._values = values
         self.queue_draw()
 
     def values(self) -> tuple[int, int, int]:
@@ -275,7 +294,10 @@ class EqGraph(Gtk.DrawingArea):
         self._gains = [0] * 8
 
     def set_gains(self, gains):
-        self._gains = list(gains)[:8] + [0] * max(0, 8 - len(gains))
+        values = list(gains)[:8] + [0] * max(0, 8 - len(gains))
+        if values == self._gains:
+            return
+        self._gains = values
         self.queue_draw()
 
     def _draw(self, _area, cr, width, height):
@@ -316,6 +338,8 @@ class CircleGlyph(Gtk.DrawingArea):
         self.set_draw_func(self._draw)
 
     def set_selected(self, selected: bool):
+        if selected == self._selected:
+            return
         self._selected = selected
         self.queue_draw()
 

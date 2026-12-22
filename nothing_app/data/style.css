@@ -136,8 +136,9 @@ headerbar,
     box-shadow: none;
 }
 .nx-device-chip.selected {
-    background: #F2F2F2;
-    color: #111111;
+    background: #1C1C1C;
+    color: #F2F2F2;
+    box-shadow: 0 0 0 2px #F2F2F2;
 }
 
 .nx-connected-dot {
@@ -416,4 +417,12 @@ scale highlight { background: #F2F2F2; }
     background: #1C1D1F;
     border-radius: 22px;
     padding: 8px;
+}
+
+.nx-hero-picture {
+    background: transparent;
+}
+
+.nx-device-chip picture {
+    border-radius: 999px;
 }

@@ -9,6 +9,14 @@ from gi.repository import GLib, GObject
 
 _DEBUG = bool(os.getenv("SOMETHING_X_DEBUG"))
 _QUIET = False
+_UI_VISIBLE = False
+_WEAR_POLL_MS = 5000
+
+
+def set_ui_visible(visible: bool):
+    """Pause wear polling while the window is hidden in tray/background mode."""
+    global _UI_VISIBLE
+    _UI_VISIBLE = bool(visible)
 
 
 def _log(*args, **kwargs):
@@ -479,6 +487,7 @@ class NothingDevice(GObject.Object):
         self._low_bat_seen: set[str] = set()
         self._wear_both_removed: bool = False
         self._wear_paused: bool = False
+        self._wear_poll_id: int | None = None
         if name:
             self.state.device_name = name
             if is_headphone_name(name):
@@ -516,6 +525,7 @@ class NothingDevice(GObject.Object):
         self._thread.start()
 
     def disconnect_rfcomm(self):
+        self.stop_wear_poll()
         self._rfcomm_connected = False
         if self._sock:
             try:
@@ -1005,7 +1015,7 @@ class NothingDevice(GObject.Object):
         elif cmd_id == _CMD_SET_ACTIVATED:
             _log(f"[RX INFO] activation ACK payload={payload.hex()}")
             if not self._activated:
-                GLib.timeout_add(2000, self._poll_earphone_status)
+                self._start_wear_poll()
             self._activated = True
             from . import profiles
 
@@ -1493,20 +1503,35 @@ class NothingDevice(GObject.Object):
                     daemon=True,
                 ).start()
 
+    def resume_wear_poll(self):
+        self._start_wear_poll()
+
+    def _start_wear_poll(self):
+        if self._wear_poll_id is not None or not self._rfcomm_connected or not _UI_VISIBLE:
+            return
+        self._wear_poll_id = GLib.timeout_add(_WEAR_POLL_MS, self._poll_earphone_status)
+
+    def stop_wear_poll(self):
+        if self._wear_poll_id is not None:
+            GLib.source_remove(self._wear_poll_id)
+            self._wear_poll_id = None
+
     def _poll_earphone_status(self):
-        # The firmware only computes a fresh per-bud snapshot when asked; the
-        # pushed EVT frames carry stale placeholder entries for the bud that
-        # didn't change. Polling keeps both buds' wearing state accurate.
-        if not self._rfcomm_connected:
+        # Firmware snapshots are event-driven via EVT_STATUS; this slower poll
+        # only runs while the window is visible. Hidden/tray mode relies on
+        # device events instead of a 2 s wakeup.
+        self._wear_poll_id = None
+        if not self._rfcomm_connected or not _UI_VISIBLE:
             return False
         self._x55_send(_CMD_EARPHONE)
-        return True
+        self._wear_poll_id = GLib.timeout_add(_WEAR_POLL_MS, self._poll_earphone_status)
+        return False
 
     def _activation_fallback(self):
         if not self._activated and self._rfcomm_connected:
             _log("[protocol] activation ACK not received within 3s — sending GET queries")
             self._activated = True
-            GLib.timeout_add(2000, self._poll_earphone_status)
+            self._start_wear_poll()
             self._x55_send(_CMD_BATTERY)
             self._x55_send(_CMD_NOISE_RED, bytes([0x03]))
             self._x55_send(_CMD_EARPHONE)
@@ -1519,6 +1544,7 @@ class NothingDevice(GObject.Object):
         return False
 
     def _handle_disconnect(self):
+        self.stop_wear_poll()
         self._rfcomm_connected = False
         self._sock = None
         self._activated = False

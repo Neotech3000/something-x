@@ -6,7 +6,8 @@ import threading
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, GLib
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gtk, GLib
 
 from ..bluetooth import BluetoothDevice, BluetoothManager
 from ..protocol import (
@@ -28,7 +29,16 @@ from ..protocol import (
     is_headphone_name,
 )
 from .. import profiles
-from .widgets import BatteryBar, CircleGlyph, EarbudHero, EqDial, EqGraph, HeadphoneHero, glyph
+from ..assets import is_wide_layout
+from .widgets import (
+    BatteryBar,
+    CircleGlyph,
+    EarbudHero,
+    EqDial,
+    EqGraph,
+    glyph,
+    make_headphone_hero,
+)
 
 
 def _find_bt_sink(address: str) -> str | None:
@@ -117,6 +127,7 @@ class DevicePage(Gtk.Box):
         self._adv_scales: dict[int, Gtk.Scale] = {}
         self._adv_selected = ADVANCED_EQ_BANDS[0]
         self._eq_tab = "simple"
+        self._wide_layout = False
         self._build()
         if bt_device.is_nothing:
             self._connect_nothing(nothing_dev)
@@ -136,12 +147,23 @@ class DevicePage(Gtk.Box):
         self._stack.add_named(self._build_about_page(), "about")
         self._stack.set_visible_child_name("dashboard")
 
-    def _scroll(self, child: Gtk.Widget) -> Gtk.ScrolledWindow:
+    def _scroll(self, child: Gtk.Widget, clamp: bool = False) -> Gtk.ScrolledWindow:
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroll.set_vexpand(True)
-        scroll.set_child(child)
+        if clamp:
+            wrapper = Adw.Clamp()
+            wrapper.set_maximum_size(640)
+            wrapper.set_tightening_threshold(480)
+            wrapper.set_child(child)
+            scroll.set_child(wrapper)
+        else:
+            scroll.set_child(child)
         return scroll
+
+    def do_size_allocate(self, width, height, baseline):
+        Gtk.Box.do_size_allocate(self, width, height, baseline)
+        self._apply_dashboard_layout(is_wide_layout(width))
 
     def _page_box(self) -> Gtk.Box:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -177,14 +199,23 @@ class DevicePage(Gtk.Box):
 
     def _build_dashboard(self) -> Gtk.Widget:
         page = self._page_box()
-        self._hero = HeadphoneHero() if self._headphone_ui else EarbudHero()
-        page.append(self._hero)
+        self._dash_split = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self._dash_left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self._dash_left.set_hexpand(True)
+        self._dash_right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self._dash_right.set_hexpand(True)
+
+        if self._headphone_ui:
+            self._hero = make_headphone_hero(220, 180)
+        else:
+            self._hero = EarbudHero()
+        self._dash_left.append(self._hero)
 
         nick = profiles.get_nickname(self._bt_device.address)
         self._name_label = _label(nick or self._bt_device.name, "nx-device-name", 0.5)
         self._name_label.set_halign(Gtk.Align.CENTER)
         self._name_label.set_margin_top(8)
-        page.append(self._name_label)
+        self._dash_left.append(self._name_label)
 
         bat_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         bat_row.set_halign(Gtk.Align.CENTER)
@@ -192,16 +223,46 @@ class DevicePage(Gtk.Box):
         bat_row.set_margin_bottom(8)
         self._battery_bar = BatteryBar()
         self._battery_pct = _label("—", "nx-muted", 0.5)
+        self._quick_status = _label("", "nx-muted", 0.5)
         bat_row.append(self._battery_bar)
         bat_row.append(self._battery_pct)
-        page.append(bat_row)
+        bat_row.append(self._quick_status)
+        self._dash_left.append(bat_row)
 
-        page.append(self._build_anc_card())
+        self._dash_right.append(self._build_anc_card())
         self._spatial_card = self._build_spatial_card()
         self._spatial_card.set_visible(self._headphone_ui)
-        page.append(self._spatial_card)
-        page.append(self._build_tile_grid())
+        self._dash_right.append(self._spatial_card)
+        self._dash_right.append(self._build_tile_grid())
+
+        self._dash_split.append(self._dash_left)
+        self._dash_split.append(self._dash_right)
+        page.append(self._dash_split)
+        probe = Gtk.DrawingArea()
+        probe.set_content_height(1)
+        probe.set_hexpand(True)
+        probe.set_draw_func(self._on_layout_probe)
+        page.append(probe)
         return self._scroll(page)
+
+    def _on_layout_probe(self, _area, _cr, width, _height):
+        # Draw only runs on map/resize, so this stays idle when the window is still.
+        wide = is_wide_layout(width + 36)
+        if wide != self._wide_layout:
+            GLib.idle_add(self._apply_dashboard_layout, wide)
+
+    def _apply_dashboard_layout(self, wide: bool):
+        if not hasattr(self, "_dash_split") or wide == self._wide_layout:
+            return
+        self._wide_layout = wide
+        self._dash_split.set_orientation(Gtk.Orientation.HORIZONTAL if wide else Gtk.Orientation.VERTICAL)
+        self._dash_left.set_valign(Gtk.Align.START)
+        if wide:
+            self._dash_left.set_size_request(320, -1)
+            self._dash_right.set_size_request(360, -1)
+        else:
+            self._dash_left.set_size_request(-1, -1)
+            self._dash_right.set_size_request(-1, -1)
 
     def _build_anc_card(self) -> Gtk.Box:
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -326,7 +387,7 @@ class DevicePage(Gtk.Box):
             self._bass_level_btns.append(btn)
         card.append(levels)
         page.append(card)
-        return self._scroll(page)
+        return self._scroll(page, clamp=True)
 
     def _build_eq_page(self) -> Gtk.Widget:
         page = self._page_box()
@@ -410,7 +471,7 @@ class DevicePage(Gtk.Box):
         self._eq_advanced.set_visible(False)
         page.append(self._eq_advanced)
         self._tab_advanced.set_visible(self._headphone_ui)
-        return self._scroll(page)
+        return self._scroll(page, clamp=True)
 
     def _control_row(self, title: str, subtitle: str, slot: str | None) -> Gtk.Button:
         btn = Gtk.Button()
@@ -433,8 +494,9 @@ class DevicePage(Gtk.Box):
     def _build_controls_page(self) -> Gtk.Widget:
         page = self._page_box()
         page.append(self._sub_header("Controls"))
-        hero = HeadphoneHero() if self._headphone_ui else EarbudHero()
-        hero.set_size_request(280, 180)
+        hero = make_headphone_hero(240, 190) if self._headphone_ui else EarbudHero()
+        if not self._headphone_ui:
+            hero.set_size_request(280, 180)
         page.append(hero)
         page.append(_label("Roller", "nx-section"))
         roller = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -471,7 +533,7 @@ class DevicePage(Gtk.Box):
                 ]
             )
         )
-        return self._scroll(page)
+        return self._scroll(page, clamp=True)
 
     def _group_card(self, rows: list[Gtk.Widget]) -> Gtk.Box:
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -615,7 +677,7 @@ class DevicePage(Gtk.Box):
         self._latency_row.set_visible(show_hp)
         self._codec_row.set_visible(show_hp)
         self._multipoint_row.set_visible(show_hp)
-        return self._scroll(page)
+        return self._scroll(page, clamp=True)
 
     def _build_about_page(self) -> Gtk.Widget:
         page = self._page_box()
@@ -636,7 +698,7 @@ class DevicePage(Gtk.Box):
             card.append(_label(title, "nx-muted"))
             card.append(widget)
             page.append(card)
-        return self._scroll(page)
+        return self._scroll(page, clamp=True)
 
     def cleanup(self):
         if self._nothing_dev:
@@ -687,6 +749,10 @@ class DevicePage(Gtk.Box):
         if state.headphone_wearing or (state.left_wearing and state.right_wearing):
             extra.append("worn")
         self._battery_pct.set_label(" · ".join(extra) if extra else "—")
+        status_bits = [ANCMode.LABELS.get(state.anc_mode, "Off"), state.eq_preset]
+        if headphone:
+            status_bits.append(state.spatial_mode)
+        self._quick_status.set_label(" · ".join(status_bits))
         if isinstance(self._hero, EarbudHero):
             self._hero.update(state.left_battery, state.right_battery)
         self._sync_anc_ui(state)

@@ -25,14 +25,30 @@ def _send_notify(summary: str, body: str, icon: str = "audio-headphones"):
 class SomethingXWindow(Adw.ApplicationWindow):
     def __init__(self, bt_manager: BluetoothManager, **kwargs):
         super().__init__(**kwargs)
-        self.set_default_size(440, 840)
+        self.set_default_size(840, 660)
         self.set_resizable(True)
         self._bt = bt_manager
         self._nothing_devices: dict[str, NothingDevice] = {}
         self._bt_conn_handler = bt_manager.connect("device-connected", self._on_bt_connected)
         self._bt_disc_handler = bt_manager.connect("device-disconnected", self._on_bt_disconnected)
+        self.connect("map", self._on_map)
+        self.connect("unmap", self._on_unmap)
         self._build()
         self._autoconnect_existing()
+
+    def _on_map(self, *_args):
+        from .protocol import set_ui_visible
+
+        set_ui_visible(True)
+        for nd in self._nothing_devices.values():
+            nd.resume_wear_poll()
+
+    def _on_unmap(self, *_args):
+        from .protocol import set_ui_visible
+
+        set_ui_visible(False)
+        for nd in self._nothing_devices.values():
+            nd.stop_wear_poll()
 
     def _autoconnect_existing(self):
         for dev in self._bt.get_nothing_devices():

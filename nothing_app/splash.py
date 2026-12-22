@@ -37,7 +37,7 @@ class SplashScreen(Adw.Window):
         self._start: float | None = None
         self._done = False
 
-        self.set_default_size(440, 840)
+        self.set_default_size(840, 660)
         self.set_resizable(False)
         self.set_decorated(False)
         self.add_css_class("splash-window")
