@@ -22,6 +22,7 @@ from ..protocol import (
     HP_CONTROL_ACTIONS,
     HP_ROLLER_ACTIONS,
     LISTENING_MODES,
+    DeviceState,
     NothingDevice,
     SPATIAL_FIXED,
     SPATIAL_HEAD,
@@ -29,7 +30,8 @@ from ..protocol import (
     is_headphone_name,
 )
 from .. import profiles
-from ..assets import is_wide_layout
+from ..assets import apply_headphone_colorway, is_wide_layout
+from ..protocol import resolve_colorway
 from .widgets import (
     BatteryBar,
     CircleGlyph,
@@ -128,6 +130,9 @@ class DevicePage(Gtk.Box):
         self._adv_selected = ADVANCED_EQ_BANDS[0]
         self._eq_tab = "simple"
         self._wide_layout = False
+        initial_state = nothing_dev.state if nothing_dev is not None else None
+        self._colorway = self._active_colorway(initial_state)
+        self._controls_hero = None
         self._build()
         if bt_device.is_nothing:
             self._connect_nothing(nothing_dev)
@@ -206,7 +211,7 @@ class DevicePage(Gtk.Box):
         self._dash_right.set_hexpand(True)
 
         if self._headphone_ui:
-            self._hero = make_headphone_hero(220, 180)
+            self._hero = make_headphone_hero(220, 180, self._colorway)
         else:
             self._hero = EarbudHero()
         self._dash_left.append(self._hero)
@@ -494,9 +499,10 @@ class DevicePage(Gtk.Box):
     def _build_controls_page(self) -> Gtk.Widget:
         page = self._page_box()
         page.append(self._sub_header("Controls"))
-        hero = make_headphone_hero(240, 190) if self._headphone_ui else EarbudHero()
+        hero = make_headphone_hero(240, 190, self._colorway) if self._headphone_ui else EarbudHero()
         if not self._headphone_ui:
             hero.set_size_request(280, 180)
+        self._controls_hero = hero
         page.append(hero)
         page.append(_label("Roller", "nx-section"))
         roller = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -657,6 +663,18 @@ class DevicePage(Gtk.Box):
             )
         )
 
+        self._colorway_drop = Gtk.DropDown.new_from_strings(["Auto", "Black", "White"])
+        saved_colorway = profiles.get_colorway(self._bt_device.address)
+        self._colorway_drop.set_selected({"auto": 0, "black": 1, "white": 2}.get(saved_colorway, 0))
+        self._colorway_drop.connect("notify::selected", self._on_colorway_selected)
+        self._colorway_row = self._settings_row(
+            "applications-graphics-symbolic",
+            "Colorway",
+            "Auto uses the headphone colour. Black or White overrides the product image.",
+            self._colorway_drop,
+        )
+        page.append(self._colorway_row)
+
         nick_entry = Gtk.Entry()
         nick_entry.set_hexpand(True)
         saved_nick = profiles.get_nickname(self._bt_device.address)
@@ -677,6 +695,7 @@ class DevicePage(Gtk.Box):
         self._latency_row.set_visible(show_hp)
         self._codec_row.set_visible(show_hp)
         self._multipoint_row.set_visible(show_hp)
+        self._colorway_row.set_visible(show_hp)
         return self._scroll(page, clamp=True)
 
     def _build_about_page(self) -> Gtk.Widget:
@@ -687,10 +706,12 @@ class DevicePage(Gtk.Box):
         self._model_label = _label("—", "nx-row-title")
         self._fw_label = _label("—", "nx-row-title")
         self._sn_label = _label("—", "nx-row-title")
+        self._colorway_label = _label("—", "nx-row-title")
         for title, widget in (
             ("Model", self._model_label),
             ("Firmware", self._fw_label),
             ("Serial number", self._sn_label),
+            ("Colorway", self._colorway_label),
             ("MAC address", _label(self._bt_device.address, "nx-row-title")),
         ):
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -770,6 +791,8 @@ class DevicePage(Gtk.Box):
         self._fw_label.set_label(state.firmware_version or "—")
         self._sn_label.set_label(state.serial_number or "—")
         self._model_label.set_label(state.model_base or ("B170" if headphone else "—"))
+        self._sync_colorway(state)
+        self._colorway_row.set_visible(headphone)
         bass = f"On · {state.bass_level}" if state.bass_enabled else "Off"
         self._bass_tile_sub.set_label(bass)
         self._eq_tile_sub.set_label(state.eq_preset)
@@ -1064,6 +1087,36 @@ class DevicePage(Gtk.Box):
         text = self._nick_entry.get_text().strip()
         profiles.set_nickname(self._bt_device.address, text or None)
         self._name_label.set_label(text or self._bt_device.name)
+
+    def _active_colorway(self, state=None) -> str:
+        detected = getattr(state, "detected_colorway", None) if state is not None else None
+        serial = getattr(state, "serial_number", None) if state is not None else None
+        resolved = resolve_colorway(profiles.get_colorway(self._bt_device.address), detected, serial)
+        return resolved or "white"
+
+    def _sync_colorway(self, state):
+        colorway = self._active_colorway(state)
+        detected = resolve_colorway("auto", state.detected_colorway, state.serial_number)
+        if detected:
+            label = detected.capitalize()
+            override = profiles.get_colorway(self._bt_device.address)
+            if override in ("black", "white") and override != detected:
+                label = f"{override.capitalize()} (override)"
+            self._colorway_label.set_label(label)
+        else:
+            self._colorway_label.set_label("—")
+        if colorway != self._colorway:
+            self._colorway = colorway
+            apply_headphone_colorway(self._hero, colorway)
+            apply_headphone_colorway(self._controls_hero, colorway)
+
+    def _on_colorway_selected(self, dropdown, _param):
+        choice = ("auto", "black", "white")[dropdown.get_selected()]
+        profiles.set_colorway(self._bt_device.address, choice)
+        if self._nothing_dev is not None:
+            self._sync_colorway(self._nothing_dev.state)
+        else:
+            self._sync_colorway(DeviceState())
 
     def _on_nickname_activate(self, _entry):
         self._save_nickname()

@@ -139,6 +139,25 @@ def test_nickname_does_not_affect_other_device():
     assert profiles.get_nickname("11:22:33:44:55:66") is None
 
 
+def test_colorway_defaults_to_auto():
+    assert profiles.get_colorway("AA:BB:CC:DD:EE:FF") == "auto"
+
+
+def test_set_and_get_colorway_override():
+    addr = "AA:BB:CC:DD:EE:FF"
+    profiles.set_colorway(addr, "black")
+    assert profiles.get_colorway(addr) == "black"
+    profiles.set_colorway(addr, "white")
+    assert profiles.get_colorway(addr) == "white"
+    profiles.set_colorway(addr, "auto")
+    assert profiles.get_colorway(addr) == "auto"
+
+
+def test_colorway_override_is_per_device():
+    profiles.set_colorway("AA:BB:CC:DD:EE:FF", "black")
+    assert profiles.get_colorway("11:22:33:44:55:66") == "auto"
+
+
 # ── notify_prefs ──────────────────────────────────────────────────────────────
 
 

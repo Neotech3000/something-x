@@ -22,6 +22,7 @@ from nothing_app.protocol import (
     _CMD_BASS,
     _CMD_BATTERY,
     _CMD_CODEC,
+    _CMD_COLOR_ID,
     _CMD_DUAL,
     _CMD_EARPHONE,
     _CMD_EQ_MODE,
@@ -44,7 +45,10 @@ from nothing_app.protocol import (
     decode_advanced_eq,
     encode_advanced_eq,
     is_headphone_name,
+    parse_color_id,
     parse_model_id,
+    colorway_from_serial,
+    resolve_colorway,
 )
 from tests.conftest import build_device_frame
 
@@ -345,3 +349,74 @@ def test_status_includes_headphone_extras():
     assert "Headphone: 40%" in text
     assert "Spatial:" in text
     assert "Codec:" in text
+
+
+def test_parse_color_id_black_and_white():
+    assert parse_color_id(bytes([0x01])) == "black"
+    assert parse_color_id(bytes([0x09])) == "white"
+    assert parse_color_id(bytes([0x00, 0x01])) == "black"
+    assert parse_color_id(bytes([0x02])) is None
+    assert parse_color_id(b"") is None
+
+
+def test_serial_sku_colorway_fallback():
+    assert colorway_from_serial("M3460325380001C9") == "black"
+    assert colorway_from_serial("M3460625380001C9") == "white"
+    assert colorway_from_serial("SH10212543006451") is None
+    assert colorway_from_serial("M3") is None
+
+
+def test_resolve_colorway_prefers_override_then_c00c_then_serial():
+    assert resolve_colorway("white", "black", "M3460325380001C9") == "white"
+    assert resolve_colorway("auto", "black", "M3460625380001C9") == "black"
+    assert resolve_colorway("auto", None, "M3460325380001C9") == "black"
+    assert resolve_colorway("auto", None, "M3460625380001C9") == "white"
+    assert resolve_colorway("auto", None, None) is None
+
+
+def test_dispatch_c00c_sets_detected_colorway(mock_profiles):
+    dev = make_headphone()
+    dev._dispatch_x55(_CMD_COLOR_ID, bytes([0x01]))
+    assert dev.state.detected_colorway == "black"
+    dev._dispatch_x55(_CMD_COLOR_ID, bytes([0x09]))
+    assert dev.state.detected_colorway == "white"
+
+
+def test_unknown_c00c_falls_back_to_serial_sku(mock_profiles):
+    from nothing_app.protocol import _CMD_REMOTE_CONF
+
+    dev = make_headphone()
+    dev._dispatch_x55(_CMD_REMOTE_CONF, b"1,4,M3460325380001C9\n")
+    assert dev.state.serial_number == "M3460325380001C9"
+    assert dev.state.detected_colorway == "black"
+    dev.state.detected_colorway = None
+    dev._dispatch_x55(_CMD_COLOR_ID, bytes([0x00]))
+    assert dev.state.detected_colorway == "black"
+
+
+def test_headphone_init_queries_color_id():
+    dev = make_headphone()
+    sent = _capture_sends(dev)
+    dev._query_headphone_features()
+    assert any(cmd == _CMD_COLOR_ID for cmd, _payload in sent)
+
+
+def test_status_includes_colorway_when_known(mock_profiles):
+    dev = make_headphone()
+    dev.state.headphone_battery = 40
+    dev.state.detected_colorway = "black"
+    text = format_status(dev.state, "Nothing Headphone (1)", dev.address)
+    assert "Colorway: Black" in text
+
+
+def test_status_uses_manual_colorway_override(tmp_path, monkeypatch):
+    from nothing_app import profiles
+
+    monkeypatch.setattr(profiles, "_DIR", str(tmp_path))
+    monkeypatch.setattr(profiles, "_PROFILES_FILE", str(tmp_path / "profiles.json"))
+    dev = make_headphone()
+    dev.state.headphone_battery = 40
+    dev.state.detected_colorway = "black"
+    profiles.set_colorway(dev.address, "white")
+    text = format_status(dev.state, "Nothing Headphone (1)", dev.address)
+    assert "Colorway: White" in text

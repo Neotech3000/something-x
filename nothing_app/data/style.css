@@ -73,8 +73,8 @@ headerbar,
     border: none;
     box-shadow: none;
     color: #F2F2F2;
-    min-height: 12px;
-    padding: 0;
+    min-height: 48px;
+    padding: 4px 8px;
 }
 
 .nx-page {

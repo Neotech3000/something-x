@@ -183,7 +183,10 @@ def format_waybar(state: DeviceState, name: str = "Something X", connected: bool
     return json.dumps(payload)
 
 
-def format_status(state: DeviceState, name: str = "") -> str:
+def format_status(state: DeviceState, name: str = "", address: str | None = None) -> str:
+    from . import profiles
+    from .protocol import resolve_colorway
+
     lines = [format_battery(state, name)]
     lines.append(f"ANC: {ANCMode.LABELS.get(state.anc_mode, state.anc_mode)}")
     lines.append(f"EQ: {state.eq_preset}")
@@ -197,6 +200,10 @@ def format_status(state: DeviceState, name: str = "") -> str:
         lines.append(f"Multipoint: {'on' if state.multipoint else 'off'}")
         lines.append(f"Wear Detection: {'on' if state.in_ear_detection else 'off'}")
         lines.append(f"Codec: {CODEC_NAMES.get(state.codec, state.codec)}")
+        override = profiles.get_colorway(address) if address else "auto"
+        colorway = resolve_colorway(override, state.detected_colorway, state.serial_number)
+        if colorway:
+            lines.append(f"Colorway: {colorway.capitalize()}")
     return "\n".join(lines)
 
 

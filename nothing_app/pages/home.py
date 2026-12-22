@@ -3,8 +3,10 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib, GObject
 
+from .. import profiles
 from ..assets import headphone_picture
 from ..bluetooth import BluetoothDevice, BluetoothManager, device_icon_name
+from ..protocol import resolve_colorway
 from .device import DevicePage
 
 
@@ -23,6 +25,8 @@ class HomePage(Gtk.Box):
         self._selected: BluetoothDevice | None = None
         self._device_page: DevicePage | None = None
         self._chips: list[tuple[str, Gtk.Button]] = []
+        self._state_nd = None
+        self._state_handler = 0
         self._build()
         bt_manager.connect("devices-changed", self._on_devices_changed)
         self._refresh()
@@ -95,7 +99,7 @@ class HomePage(Gtk.Box):
             overlay = Gtk.Overlay()
             thumb = None
             if getattr(dev, "is_headphone", False):
-                thumb = headphone_picture(36, 36)
+                thumb = headphone_picture(36, 36, self._colorway_for(dev))
             if thumb is not None:
                 thumb.set_hexpand(False)
                 overlay.set_child(thumb)
@@ -128,7 +132,17 @@ class HomePage(Gtk.Box):
             preferred = next((d for d in devices if d.connected), devices[0])
         self._select(preferred)
 
+    def _disconnect_state(self):
+        if self._state_nd is not None and self._state_handler:
+            try:
+                self._state_nd.disconnect(self._state_handler)
+            except Exception:
+                pass
+        self._state_nd = None
+        self._state_handler = 0
+
     def _show_empty(self):
+        self._disconnect_state()
         if self._device_page:
             self._device_page.cleanup()
             self._device_page = None
@@ -149,13 +163,44 @@ class HomePage(Gtk.Box):
                 chip.remove_css_class("selected")
         if same:
             return
+        self._disconnect_state()
         if self._device_page:
             self._device_page.cleanup()
         self._clear(self._body)
         nothing = self._nothing_devices.get(device.path)
         self._device_page = DevicePage(bt_device=device, bt_manager=self._bt, nothing_dev=nothing)
+        if nothing is not None:
+            self._state_nd = nothing
+            self._state_handler = nothing.connect("state-changed", self._on_device_state)
         self._body.append(self._device_page)
         self.emit("device-selected", device)
+
+    def _on_device_state(self, _dev):
+        # Colorway can arrive after the first chip paint; refresh thumbnails only.
+        selected = self._selected
+        self._refresh_thumbs()
+        if selected is not None:
+            self._selected = selected
+
+    def _refresh_thumbs(self):
+        devices = {d.path: d for d in self._bt.get_all() if d.is_nothing}
+        for path, chip in self._chips:
+            dev = devices.get(path)
+            if dev is None or not getattr(dev, "is_headphone", False):
+                continue
+            overlay = chip.get_child()
+            if overlay is None:
+                continue
+            child = overlay.get_child()
+            if child is not None and hasattr(child, "set_colorway"):
+                child.set_colorway(self._colorway_for(dev))
+
+    def _colorway_for(self, device: BluetoothDevice) -> str:
+        nothing = self._nothing_devices.get(device.path)
+        state = nothing.state if nothing is not None else None
+        detected = getattr(state, "detected_colorway", None)
+        serial = getattr(state, "serial_number", None)
+        return resolve_colorway(profiles.get_colorway(device.address), detected, serial) or "white"
 
     def _on_devices_changed(self, _manager):
         self._refresh()

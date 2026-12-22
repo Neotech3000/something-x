@@ -108,6 +108,19 @@ class SomethingXWindow(Adw.ApplicationWindow):
         self._nav = nav
         nav.push(self._make_home_nav_page())
 
+    def _pack_quit_button(self, header: Adw.HeaderBar):
+        btn = Gtk.Button()
+        btn.add_css_class("nx-icon-btn")
+        btn.set_child(Gtk.Image.new_from_icon_name("application-exit-symbolic"))
+        btn.set_tooltip_text("Quit Something X")
+        btn.set_action_name("app.quit")
+        header.pack_end(btn)
+
+    def close_rfcomm(self):
+        for nd in list(self._nothing_devices.values()):
+            nd.disconnect_rfcomm()
+        self._nothing_devices.clear()
+
     def _make_home_nav_page(self) -> Adw.NavigationPage:
         nav_page = Adw.NavigationPage()
         nav_page.set_tag("home")
@@ -118,6 +131,7 @@ class SomethingXWindow(Adw.ApplicationWindow):
         header = Adw.HeaderBar()
         header.add_css_class("nothing-header")
         header.set_show_title(False)
+        self._pack_quit_button(header)
         toolbar_view.add_top_bar(header)
 
         home_page = HomePage(bt_manager=self._bt, nothing_devices=self._nothing_devices)
@@ -138,6 +152,7 @@ class SomethingXWindow(Adw.ApplicationWindow):
 
         header = Adw.HeaderBar()
         header.add_css_class("nothing-header")
+        self._pack_quit_button(header)
         toolbar_view.add_top_bar(header)
 
         nothing_dev = self._nothing_devices.get(bt_device.path)
@@ -161,6 +176,7 @@ class SomethingXWindow(Adw.ApplicationWindow):
         toolbar_view = Adw.ToolbarView()
         header = Adw.HeaderBar()
         header.add_css_class("nothing-header")
+        self._pack_quit_button(header)
         toolbar_view.add_top_bar(header)
 
         app = self.get_application()

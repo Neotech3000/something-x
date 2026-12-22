@@ -15,6 +15,9 @@ from .window import SomethingXWindow
 from .splash import SplashScreen
 from .tray import SomethingXTray
 
+QUIT_ACCEL = "<Control>q"
+QUIT_TOOLTIP = "Quit Something X"
+
 
 def _install_desktop_file():
     dest_dir = os.path.expanduser("~/.local/share/applications")
@@ -54,8 +57,10 @@ class SomethingXApplication(Adw.Application):
         self._current_theme = None
         self._theme_save_id: int | None = None
         self._ipc = None
+        self._quitting = False
         self.connect("activate", self._on_activate)
         self.connect("shutdown", self._on_shutdown)
+        self._install_quit_action()
 
     def _on_activate(self, _app):
         # Second launch while already running: just show the existing window
@@ -74,7 +79,9 @@ class SomethingXApplication(Adw.Application):
             win = SomethingXWindow(bt_manager=self._bt, application=self)
             win.connect("close-request", self._on_window_close)
             self._window = win
-            self._tray = SomethingXTray(self._bt, on_show_window=win.present, window=win)
+            self._tray = SomethingXTray(
+                self._bt, on_show_window=win.present, window=win, on_quit=self.quit_app
+            )
             return
 
         splash = SplashScreen(on_done=self._on_splash_done)
@@ -89,13 +96,33 @@ class SomethingXApplication(Adw.Application):
         self._window = win
         if self._current_theme is not None:
             win.set_opacity(max(0.05, min(1.0, self._current_theme.window_opacity)))
-        self._tray = SomethingXTray(self._bt, on_show_window=win.present, window=win)
+        self._tray = SomethingXTray(self._bt, on_show_window=win.present, window=win, on_quit=self.quit_app)
         win.present()
         if self._splash:
             self._splash.destroy()
             self._splash = None
 
+    def _install_quit_action(self):
+        action = Gio.SimpleAction.new("quit", None)
+        action.connect("activate", lambda *_: self.quit_app())
+        self.add_action(action)
+        self.set_accels_for_action("app.quit", [QUIT_ACCEL])
+
+    def quit_app(self):
+        """Exit the process: close RFCOMM, drop tray/background mode, then quit."""
+        if self._quitting:
+            return
+        self._quitting = True
+        if self._window is not None:
+            self._window.close_rfcomm()
+        if self._tray is not None:
+            self._tray.shutdown()
+            self._tray = None
+        self.quit()
+
     def _on_window_close(self, _win):
+        if self._quitting:
+            return False
         # Hide instead of destroy so the app keeps running in background
         self._window.hide()
         subprocess.Popen(
@@ -161,6 +188,8 @@ class SomethingXApplication(Adw.Application):
             self._ipc.start()
 
     def _on_shutdown(self, _app):
+        if self._window is not None:
+            self._window.close_rfcomm()
         if self._ipc is not None:
             self._ipc.stop()
             self._ipc = None
@@ -245,7 +274,7 @@ class SomethingXApplication(Adw.Application):
         if payload.get("waybar"):
             text = format_waybar(state, name or "Something X", connected=True)
         elif payload.get("status"):
-            text = format_status(state, name)
+            text = format_status(state, name, nd.address)
         elif payload.get("battery") and not any(
             payload.get(k) for k in ("anc", "eq", "spatial", "bass", "latency", "multipoint", "wear", "codec")
         ):
@@ -260,7 +289,7 @@ class SomethingXApplication(Adw.Application):
                 parts.append(f"EQ → {nd.state.eq_preset}")
             if payload.get("spatial"):
                 parts.append(f"Spatial → {nd.state.spatial_mode}")
-            text = "\n".join(parts) if parts else format_status(state, name)
+            text = "\n".join(parts) if parts else format_status(state, name, nd.address)
         return {"ok": True, "text": text}
 
     def _load_css(self):
@@ -444,7 +473,7 @@ def _run_cli(argv: list[str]) -> int:
         if payload.get("waybar"):
             print(format_waybar(dev.state, dev.state.device_name or "Something X"))
         elif payload.get("status"):
-            print(format_status(dev.state, dev.state.device_name))
+            print(format_status(dev.state, dev.state.device_name, dev.address))
         elif payload.get("battery") and not any(
             payload.get(k) for k in ("anc", "eq", "spatial", "bass", "latency", "multipoint", "wear", "codec")
         ):

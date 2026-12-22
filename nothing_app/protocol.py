@@ -47,6 +47,7 @@ _CMD_PROTO_VERSION = 0xC001  # activation handshake (isNeedActivate=true)
 _CMD_REMOTE_CONF = 0xC006  # GET_REMOTE_CONFIGURATION — serial number (UTF-8 string)
 _CMD_BATTERY = 0xC007
 _CMD_EARPHONE = 0xC00A
+_CMD_COLOR_ID = 0xC00C  # GET_REMOTE_COLOR_ID — 0x01 black, 0x09 white
 _CMD_NOISE_RED = 0xC01E  # get ANC state; payload [0x03] = request 3 entries
 _CMD_EQ_MODE = 0xC01F
 _CMD_HOST_VERSION = 0xC042  # GET_HOST_VERSION_DEVICE — firmware version (UTF-8 string)
@@ -345,6 +346,50 @@ def _resolve_model_base(serial: str | None) -> str | None:
     return _SKU_TO_MODEL_BASE.get(sku)
 
 
+COLORWAY_AUTO = "auto"
+COLORWAY_BLACK = "black"
+COLORWAY_WHITE = "white"
+_COLOR_ID_MAP = {0x01: COLORWAY_BLACK, 0x09: COLORWAY_WHITE}
+_SERIAL_SKU_COLORWAY = {"603": COLORWAY_BLACK, "606": COLORWAY_WHITE}
+
+
+def parse_color_id(payload: bytes) -> str | None:
+    """Decode a C00C reply. 0x01 is black and 0x09 is white."""
+    if not payload:
+        return None
+    mapped = _COLOR_ID_MAP.get(payload[0])
+    if mapped:
+        return mapped
+    for byte in payload[1:]:
+        mapped = _COLOR_ID_MAP.get(byte)
+        if mapped:
+            return mapped
+    return None
+
+
+def colorway_from_serial(serial: str | None) -> str | None:
+    """Headphone (1) serials starting with M3 encode SKU in characters 4–6."""
+    if not serial:
+        return None
+    serial = serial.strip()
+    if serial.startswith("M3") and len(serial) >= 6:
+        return _SERIAL_SKU_COLORWAY.get(serial[3:6])
+    return None
+
+
+def resolve_colorway(
+    override: str | None,
+    detected: str | None,
+    serial: str | None = None,
+) -> str | None:
+    """Manual override wins; otherwise C00C, then the M3 serial SKU."""
+    if override in (COLORWAY_BLACK, COLORWAY_WHITE):
+        return override
+    if detected in (COLORWAY_BLACK, COLORWAY_WHITE):
+        return detected
+    return colorway_from_serial(serial)
+
+
 def parse_model_id(payload: bytes) -> str | None:
     """Decode a C01C reply. Headphone (1) returns little-endian 0xB170 (`70 b1`)."""
     if not payload:
@@ -434,6 +479,8 @@ class DeviceState:
     auto_pause: bool = True
     firmware_version: str = "—"
     serial_number: str = "—"
+    detected_colorway: str | None = None
+    color_id_queried: bool = False
     left_wearing: bool = False
     right_wearing: bool = False
     headphone_wearing: bool = False
@@ -583,6 +630,17 @@ class NothingDevice(GObject.Object):
             return HEADPHONE_EQ_PRESETS
         return EQ_PRESETS
 
+    def _apply_serial_colorway(self) -> bool:
+        """Use the M3 serial SKU when C00C is missing or unknown."""
+        if self.state.detected_colorway in (COLORWAY_BLACK, COLORWAY_WHITE) and self.state.color_id_queried:
+            return False
+        color = colorway_from_serial(self.state.serial_number)
+        if color and color != self.state.detected_colorway:
+            self.state.detected_colorway = color
+            _log(f"[protocol] colorway={color} (serial SKU)")
+            return True
+        return False
+
     def _apply_model_base(self, base: str):
         if not base or base == self.state.model_base:
             return
@@ -625,6 +683,7 @@ class NothingDevice(GObject.Object):
         self._x55_send(_CMD_CODEC)
         self._x55_send(_CMD_INEAR)
         self._x55_send(_CMD_GESTURES)
+        self._x55_send(_CMD_COLOR_ID)
 
     def _send_eq_preset(self, preset: str, prefix: str = ""):
         if self.uses_listening_mode:
@@ -1070,6 +1129,18 @@ class NothingDevice(GObject.Object):
                 if base:
                     self._apply_model_base(base)
                     changed = True
+                if self._apply_serial_colorway():
+                    changed = True
+        elif cmd_id == _CMD_COLOR_ID:
+            self.state.color_id_queried = True
+            color = parse_color_id(payload)
+            if color:
+                if color != self.state.detected_colorway:
+                    self.state.detected_colorway = color
+                    _log(f"[protocol] colorway={color} (C00C)")
+                    changed = True
+            elif self._apply_serial_colorway():
+                changed = True
         elif cmd_id == _CMD_MODEL_ID:
             base = parse_model_id(payload)
             if base:

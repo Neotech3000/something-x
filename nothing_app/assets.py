@@ -11,44 +11,59 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gtk
 
-_HEADPHONE_TEXTURE: Gdk.Texture | None | bool = None
+_TEXTURES: dict[str, Gdk.Texture | None | bool] = {}
 WIDE_LAYOUT_MIN_WIDTH = 680
+_HEADPHONE_FILES = {
+    "black": "headphone1-black.png",
+    "white": "headphone1.png",
+}
 
 
 def is_wide_layout(width: int) -> bool:
     return width >= WIDE_LAYOUT_MIN_WIDTH
 
 
-def headphone_png_path() -> str | None:
+def normalize_colorway(colorway: str | None) -> str:
+    return "black" if colorway == "black" else "white"
+
+
+def headphone_png_name(colorway: str | None = "white") -> str:
+    return _HEADPHONE_FILES[normalize_colorway(colorway)]
+
+
+def headphone_png_path(colorway: str | None = "white") -> str | None:
+    name = headphone_png_name(colorway)
     try:
-        ref = importlib.resources.files("nothing_app.data").joinpath("headphone1.png")
+        ref = importlib.resources.files("nothing_app.data").joinpath(name)
         with importlib.resources.as_file(ref) as path:
             resolved = str(path)
             if os.path.isfile(resolved):
                 return resolved
     except Exception:
         pass
-    fallback = os.path.join(os.path.dirname(__file__), "data", "headphone1.png")
+    fallback = os.path.join(os.path.dirname(__file__), "data", name)
     return fallback if os.path.isfile(fallback) else None
 
 
-def headphone_texture() -> Gdk.Texture | None:
-    """Return the cached Headphone (1) texture, or None if the asset is missing."""
-    global _HEADPHONE_TEXTURE
-    if _HEADPHONE_TEXTURE is False:
+def headphone_texture(colorway: str | None = "white") -> Gdk.Texture | None:
+    """Return the cached Headphone (1) texture for a colorway, or None if missing."""
+    key = normalize_colorway(colorway)
+    cached = _TEXTURES.get(key)
+    if cached is False:
         return None
-    if isinstance(_HEADPHONE_TEXTURE, Gdk.Texture):
-        return _HEADPHONE_TEXTURE
-    path = headphone_png_path()
+    if isinstance(cached, Gdk.Texture):
+        return cached
+    path = headphone_png_path(key)
     if not path:
-        _HEADPHONE_TEXTURE = False
+        _TEXTURES[key] = False
         return None
     try:
-        _HEADPHONE_TEXTURE = Gdk.Texture.new_from_filename(path)
+        texture = Gdk.Texture.new_from_filename(path)
     except Exception:
-        _HEADPHONE_TEXTURE = False
+        _TEXTURES[key] = False
         return None
-    return _HEADPHONE_TEXTURE
+    _TEXTURES[key] = texture
+    return texture
 
 
 class _SizedPicture(Gtk.Picture):
@@ -70,13 +85,25 @@ class _SizedPicture(Gtk.Picture):
         size = self._req_w if orientation == Gtk.Orientation.HORIZONTAL else self._req_h
         return (size, size, -1, -1)
 
+    def set_colorway(self, colorway: str | None):
+        texture = headphone_texture(colorway)
+        if texture is not None:
+            self.set_paintable(texture)
 
-def headphone_picture(width: int = 280, height: int = 260) -> Gtk.Picture | None:
-    texture = headphone_texture()
+
+def headphone_picture(
+    width: int = 280, height: int = 260, colorway: str | None = "white"
+) -> Gtk.Picture | None:
+    texture = headphone_texture(colorway)
     if texture is None:
         return None
     return _SizedPicture(texture, width, height)
 
 
-def headphone_hero(width: int = 240, height: int = 210) -> Gtk.Widget | None:
-    return headphone_picture(width, height)
+def headphone_hero(width: int = 240, height: int = 210, colorway: str | None = "white") -> Gtk.Widget | None:
+    return headphone_picture(width, height, colorway)
+
+
+def apply_headphone_colorway(widget: Gtk.Widget | None, colorway: str | None):
+    if widget is not None and hasattr(widget, "set_colorway"):
+        widget.set_colorway(colorway)

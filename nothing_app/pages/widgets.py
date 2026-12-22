@@ -23,11 +23,11 @@ def _sans(cr, bold=False):
     )
 
 
-def make_headphone_hero(width: int = 280, height: int = 260) -> Gtk.Widget:
+def make_headphone_hero(width: int = 280, height: int = 260, colorway: str | None = "white") -> Gtk.Widget:
     """Official Headphone (1) render, with a Cairo fallback if the asset is missing."""
     from ..assets import headphone_hero
 
-    picture = headphone_hero(width, height)
+    picture = headphone_hero(width, height, colorway)
     if picture is not None:
         return picture
     hero = HeadphoneHero()
