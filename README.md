@@ -131,14 +131,12 @@ something-x
 ```
 
 1. **Splash** — animated intro, main window appears after ~2 s
-2. **Home** — lists all paired Bluetooth devices; Nothing / CMF devices get a `NOTHING` badge
-3. **Scan** — tap `SCAN FOR DEVICES` to run a 30 s BlueZ discovery
-4. **Device page** — tap a card to open controls:
-   - Earbuds show L / R / Case rings; Headphone (1) shows one battery ring with charging and worn status
-   - ANC and EQ apply immediately over RFCOMM and are saved to your profile
-   - Headphone (1) also exposes Spatial Audio, Bass Boost, Low Latency, Multipoint, wear detection, button/roller remapping, and codec
+2. **My devices** — Nothing X style dashboard with a device switcher, hero render, battery bar, and cards
+3. **Scan** — tap `+` to run a 30 s BlueZ discovery
+4. **Dashboard** — Noise cancellation, Spatial audio, Equalizer, Controls, Device settings, and About
+   - Headphone (1) shows the over-ear hero, six ANC levels, and the extra Headphone cards
+   - Earbud/CMF models use the same layout with an earbud hero
    - Changing AAC/LDAC asks for confirmation because the headphones reboot
-   - Volume slider drives the A2DP sink via `pactl`
 5. **Close** — hides to background; run `something-x` again to reopen
 
 The Headphone (1) RFCOMM channel accepts only one client. If the GUI or tray is running, CLI commands reuse that session.

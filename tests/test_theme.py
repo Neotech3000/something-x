@@ -28,7 +28,7 @@ def isolated_theme(tmp_path, monkeypatch):
 
 
 def test_default_accent():
-    assert Theme().accent == "#e83535"
+    assert Theme().accent == "#EC232B"
 
 
 def test_default_bg_color():
@@ -59,19 +59,33 @@ def test_load_missing_file_returns_defaults():
     assert t == Theme()
 
 
-def test_load_missing_file_uses_omarchy_colors(tmp_path, monkeypatch):
+def test_load_missing_file_keeps_nothing_x_defaults(tmp_path, monkeypatch):
     colors = tmp_path / "colors.toml"
     colors.write_text('accent = "#7aa2f7"\nbackground = "#1a1b26"\n')
     monkeypatch.setattr("nothing_app.theme._omarchy_colors_paths", lambda: [str(colors)])
     t = load()
+    assert t.accent == "#EC232B"
+    assert t.bg_color == "#000000"
+    assert t.omarchy_sync is False
+
+
+def test_omarchy_sync_applies_when_enabled(tmp_path, monkeypatch):
+    colors = tmp_path / "colors.toml"
+    colors.write_text('accent = "#7aa2f7"\nbackground = "#1a1b26"\n')
+    monkeypatch.setattr("nothing_app.theme._omarchy_colors_paths", lambda: [str(colors)])
+    save(Theme(omarchy_sync=True))
+    t = load()
+    assert t.omarchy_sync is True
     assert t.accent == "#7aa2f7"
     assert t.bg_color == "#1a1b26"
 
 
 def test_omarchy_missing_files_degrade_to_defaults(monkeypatch):
     monkeypatch.setattr("nothing_app.theme._omarchy_colors_paths", lambda: ["/no/such/omarchy/colors.toml"])
+    save(Theme(omarchy_sync=True))
     t = load()
-    assert t == Theme()
+    assert t.accent == "#EC232B"
+    assert t.bg_color == "#000000"
 
 
 def test_load_bad_json_returns_defaults(tmp_path):
@@ -314,9 +328,9 @@ def test_generate_css_custom_accent_rgba_in_keyframes():
     assert f"rgba({r}, {g}, {b}," in css
 
 
-def test_generate_css_default_accent_matches_original_red():
+def test_generate_css_default_accent_matches_nothing_red():
     css = generate_css(Theme())
-    assert "#e83535" in css
+    assert "#EC232B" in css
 
 
 # ── generate_css — background color ──────────────────────────────────────────
