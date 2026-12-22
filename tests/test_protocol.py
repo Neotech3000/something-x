@@ -423,7 +423,7 @@ def test_set_eq_preset_uses_eq_command_on_other_models(mock_profiles):
     dev.state.model_base = "B155"
     sent = _capture_sends(dev)
     dev.set_eq_preset("More Bass")
-    assert sent == [(_CMD_SET_EQ, bytes([1]))]
+    assert sent == [(_CMD_SET_EQ, bytes([3]))]
 
 
 def test_preset_saved_against_another_model_is_ignored(mock_profiles):

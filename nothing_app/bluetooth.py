@@ -34,6 +34,8 @@ class BluetoothDevice:
         self.battery: int | None = None
         self.icon: str = str(props.get("Icon", "audio-headphones"))
         self.is_nothing: bool = any(p in self.name.lower() for p in NOTHING_PATTERNS)
+        lowered = self.name.lower()
+        self.is_headphone: bool = "nothing headphone (1)" in lowered and "pro" not in lowered
 
     def update(self, changed: dict):
         if "Connected" in changed:

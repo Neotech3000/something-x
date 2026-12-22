@@ -45,8 +45,15 @@ def test_is_nothing_true_for_known_patterns():
         "CMF Buds Pro 2",
         "CMF Earphone 1",
         "Nothing Phone (2)",
+        "Nothing Headphone (1)",
     ]:
         assert make_device(name=name).is_nothing is True, f"{name!r} should be recognised"
+
+
+def test_headphone_flag():
+    assert make_device(name="Nothing Headphone (1)").is_headphone is True
+    assert make_device(name="Nothing Headphone (1) Pro").is_headphone is False
+    assert make_device(name="Nothing Ear (2)").is_headphone is False
 
 
 def test_is_nothing_false_for_unknown():

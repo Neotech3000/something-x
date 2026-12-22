@@ -53,7 +53,9 @@ class SomethingXApplication(Adw.Application):
         self._theme_provider: Gtk.CssProvider | None = None
         self._current_theme = None
         self._theme_save_id: int | None = None
+        self._ipc = None
         self.connect("activate", self._on_activate)
+        self.connect("shutdown", self._on_shutdown)
 
     def _on_activate(self, _app):
         # Second launch while already running: just show the existing window
@@ -66,12 +68,13 @@ class SomethingXApplication(Adw.Application):
         self._load_css()
         self._load_theme_css()
         self._bt = BluetoothManager()
+        self._start_ipc()
 
         if getattr(self, "_start_background", False):
             win = SomethingXWindow(bt_manager=self._bt, application=self)
             win.connect("close-request", self._on_window_close)
             self._window = win
-            self._tray = SomethingXTray(self._bt, on_show_window=win.present)
+            self._tray = SomethingXTray(self._bt, on_show_window=win.present, window=win)
             return
 
         splash = SplashScreen(on_done=self._on_splash_done)
@@ -86,7 +89,7 @@ class SomethingXApplication(Adw.Application):
         self._window = win
         if self._current_theme is not None:
             win.set_opacity(max(0.05, min(1.0, self._current_theme.window_opacity)))
-        self._tray = SomethingXTray(self._bt, on_show_window=win.present)
+        self._tray = SomethingXTray(self._bt, on_show_window=win.present, window=win)
         win.present()
         if self._splash:
             self._splash.destroy()
@@ -150,6 +153,116 @@ class SomethingXApplication(Adw.Application):
         self._theme_save_id = None
         return False
 
+    def _start_ipc(self):
+        from .ipc import ControlService
+
+        if self._ipc is None:
+            self._ipc = ControlService(self._handle_ipc_command)
+            self._ipc.start()
+
+    def _on_shutdown(self, _app):
+        if self._ipc is not None:
+            self._ipc.stop()
+            self._ipc = None
+
+    def _primary_device(self, address: str | None = None):
+        if self._window is None:
+            return None, None
+        devices = self._window._nothing_devices
+        bt_devices = self._bt.devices if self._bt else {}
+        chosen = None
+        chosen_bt = None
+        if address:
+            for path, nd in devices.items():
+                if nd.address.lower() == address.lower():
+                    return nd, bt_devices.get(path)
+        for path, nd in devices.items():
+            bt = bt_devices.get(path)
+            if bt and bt.connected:
+                return nd, bt
+            if chosen is None:
+                chosen, chosen_bt = nd, bt
+        return chosen, chosen_bt
+
+    def _handle_ipc_command(self, payload: dict) -> dict:
+        from .cli import format_battery, format_status, format_waybar, resolve_anc, resolve_eq
+        from .protocol import ANCMode, CODEC_LDAC
+
+        address = payload.get("device")
+        nd, bt = self._primary_device(address)
+        name = ""
+        if bt is not None:
+            name = bt.name
+        elif nd is not None:
+            name = nd.state.device_name or nd.address
+        if nd is None:
+            if payload.get("waybar"):
+                from .protocol import DeviceState
+
+                text = format_waybar(DeviceState(), name or "Something X", connected=False)
+                return {"ok": True, "text": text}
+            return {"ok": False, "error": "No connected Nothing device in the running app."}
+
+        if payload.get("anc"):
+            mode = resolve_anc(str(payload["anc"]), headphone=nd.is_headphone)
+            if mode is None:
+                return {"ok": False, "error": f"Unknown ANC value '{payload['anc']}'"}
+            nd.set_anc_mode(mode)
+        if payload.get("eq"):
+            preset = resolve_eq(str(payload["eq"]))
+            if preset is None:
+                return {"ok": False, "error": f"Unknown EQ preset '{payload['eq']}'"}
+            nd.set_eq_preset(preset)
+        if payload.get("spatial"):
+            nd.set_spatial_mode(str(payload["spatial"]))
+        if "bass" in payload:
+            bass = payload["bass"]
+            if isinstance(bass, dict):
+                nd.set_bass_boost(bool(bass.get("enabled", True)), bass.get("level"))
+            elif str(bass).lower() in ("off", "0", "false"):
+                nd.set_bass_boost(False)
+            else:
+                try:
+                    nd.set_bass_boost(True, int(bass))
+                except (TypeError, ValueError):
+                    nd.set_bass_boost(True)
+        if "latency" in payload:
+            nd.set_low_latency(str(payload["latency"]).lower() in ("1", "on", "true", "yes"))
+        if "multipoint" in payload:
+            nd.set_multipoint(str(payload["multipoint"]).lower() in ("1", "on", "true", "yes"))
+        if "wear" in payload:
+            nd.set_in_ear_detection(str(payload["wear"]).lower() in ("1", "on", "true", "yes"))
+        if payload.get("codec"):
+            if not payload.get("confirm_codec"):
+                return {
+                    "ok": False,
+                    "error": "Changing codec reboots the headphones. Re-run with --confirm-codec.",
+                }
+            codec = str(payload["codec"]).lower()
+            nd.set_codec(CODEC_LDAC if codec == "ldac" else 0)
+
+        state = nd.state
+        if payload.get("waybar"):
+            text = format_waybar(state, name or "Something X", connected=True)
+        elif payload.get("status"):
+            text = format_status(state, name)
+        elif payload.get("battery") and not any(
+            payload.get(k) for k in ("anc", "eq", "spatial", "bass", "latency", "multipoint", "wear", "codec")
+        ):
+            text = format_battery(state, name)
+        else:
+            parts = []
+            if payload.get("battery"):
+                parts.append(format_battery(state, name))
+            if payload.get("anc"):
+                parts.append(f"ANC → {ANCMode.LABELS.get(nd.state.anc_mode)}")
+            if payload.get("eq"):
+                parts.append(f"EQ → {nd.state.eq_preset}")
+            if payload.get("spatial"):
+                parts.append(f"Spatial → {nd.state.spatial_mode}")
+            text = "\n".join(parts) if parts else format_status(state, name)
+        return {"ok": True, "text": text}
+
     def _load_css(self):
         provider = Gtk.CssProvider()
         css = _css_path()
@@ -169,30 +282,70 @@ class SomethingXApplication(Adw.Application):
 
 # ── CLI quick-toggle mode ─────────────────────────────────────────────────────
 
-_ANC_ALIASES = {
-    "off": 0,
-    "0": 0,
-    "on": 1,
-    "anc": 1,
-    "noise": 1,
-    "transparency": 2,
-    "trans": 2,
-    "passthrough": 2,
-}
 
-_EQ_ALIASES = {
-    "balanced": "Balanced",
-    "bass": "More Bass",
-    "treble": "More Treble",
-    "voice": "Voice",
-}
+def _flag_value(argv: list[str], flag: str) -> str | None:
+    if flag not in argv:
+        return None
+    idx = argv.index(flag)
+    if idx + 1 < len(argv) and not argv[idx + 1].startswith("--"):
+        return argv[idx + 1]
+    return ""
+
+
+def _cli_payload(argv: list[str]) -> dict:
+    payload: dict = {}
+    if "--device" in argv:
+        payload["device"] = _flag_value(argv, "--device")
+    if "--battery" in argv:
+        payload["battery"] = True
+    if "--waybar" in argv:
+        payload["waybar"] = True
+    if "--status" in argv:
+        payload["status"] = True
+    for flag, key in (
+        ("--anc", "anc"),
+        ("--eq", "eq"),
+        ("--spatial", "spatial"),
+        ("--bass", "bass"),
+        ("--latency", "latency"),
+        ("--multipoint", "multipoint"),
+        ("--wear", "wear"),
+        ("--codec", "codec"),
+    ):
+        if flag in argv:
+            payload[key] = _flag_value(argv, flag) or ""
+    if "--confirm-codec" in argv:
+        payload["confirm_codec"] = True
+    return payload
+
+
+def _run_cli_via_ipc(argv: list[str]) -> int | None:
+    from .ipc import instance_running, send_command
+
+    if not instance_running():
+        return None
+    result = send_command(_cli_payload(argv))
+    if result is None:
+        return None
+    if not result.get("ok"):
+        print(result.get("error") or "Running instance could not handle the command.", file=sys.stderr)
+        return 1
+    text = result.get("text")
+    if text:
+        print(text)
+    return 0
 
 
 def _run_cli(argv: list[str]) -> int:
     from . import protocol as _proto
 
-    _proto._QUIET = True
+    ipc_code = _run_cli_via_ipc(argv)
+    if ipc_code is not None:
+        return ipc_code
+
+    _proto._QUIET = "--waybar" not in argv
     from .protocol import NothingDevice, ANCMode
+    from .cli import format_battery, format_status, format_waybar, resolve_anc, resolve_eq
     from . import profiles
 
     address = None
@@ -205,6 +358,11 @@ def _run_cli(argv: list[str]) -> int:
         address = profiles.get_last_device()
 
     if address is None:
+        if "--waybar" in argv:
+            from .protocol import DeviceState
+
+            print(format_waybar(DeviceState(), connected=False))
+            return 0
         print(
             "No known device. Open the GUI and connect to a device first,\n"
             "or pass --device AA:BB:CC:DD:EE:FF.",
@@ -216,53 +374,103 @@ def _run_cli(argv: list[str]) -> int:
     dev = NothingDevice(address)
     exit_code = [0]
     _acted = [False]
+    payload = _cli_payload(argv)
 
     def _act():
         if _acted[0]:
             return False
         _acted[0] = True
+        headphone = dev.is_headphone or dev.is_single_unit
 
-        if "--battery" in argv:
-            s = dev.state
-            parts = []
-            if s.left_battery >= 0:
-                parts.append(f"Left: {s.left_battery}%")
-            if s.right_battery >= 0:
-                parts.append(f"Right: {s.right_battery}%")
-            if s.case_battery >= 0:
-                parts.append(f"Case: {s.case_battery}%")
-            print("  ".join(parts) if parts else "No battery data received.")
-
-        if "--anc" in argv:
-            idx = argv.index("--anc")
-            val = argv[idx + 1] if idx + 1 < len(argv) else ""
-            mode = _ANC_ALIASES.get(val.lower())
+        if payload.get("anc"):
+            mode = resolve_anc(str(payload["anc"]), headphone=headphone)
             if mode is None:
-                print(f"Unknown ANC value '{val}'. Use: off, on, transparency", file=sys.stderr)
+                print(
+                    "Unknown ANC value. Use: off, on, high, mid, low, adaptive, transparency",
+                    file=sys.stderr,
+                )
                 exit_code[0] = 1
             else:
                 dev.set_anc_mode(mode)
-                print(f"ANC → {ANCMode.LABELS.get(mode)}")
+                if not payload.get("waybar"):
+                    print(f"ANC → {ANCMode.LABELS.get(mode)}")
 
-        if "--eq" in argv:
-            idx = argv.index("--eq")
-            val = argv[idx + 1] if idx + 1 < len(argv) else ""
-            preset = _EQ_ALIASES.get(val.lower())
+        if payload.get("eq"):
+            preset = resolve_eq(str(payload["eq"]))
             if preset is None:
-                print(f"Unknown EQ preset '{val}'. Use: balanced, bass, treble, voice", file=sys.stderr)
+                print(
+                    "Unknown EQ preset. Use: balanced, bass, treble, voice, custom, advanced",
+                    file=sys.stderr,
+                )
                 exit_code[0] = 1
             else:
                 dev.set_eq_preset(preset)
-                print(f"EQ → {preset}")
+                if not payload.get("waybar"):
+                    print(f"EQ → {preset}")
+
+        if payload.get("spatial"):
+            dev.set_spatial_mode(str(payload["spatial"]))
+            if not payload.get("waybar"):
+                print(f"Spatial → {payload['spatial']}")
+        if "bass" in payload:
+            raw = str(payload["bass"]).lower()
+            if raw in ("off", "0"):
+                dev.set_bass_boost(False)
+            else:
+                try:
+                    dev.set_bass_boost(True, int(raw) if raw not in ("on", "1", "") else None)
+                except ValueError:
+                    dev.set_bass_boost(True)
+            if not payload.get("waybar"):
+                print(f"Bass Boost → {payload['bass']}")
+        if "latency" in payload:
+            dev.set_low_latency(str(payload["latency"]).lower() in ("on", "1", "true"))
+        if "multipoint" in payload:
+            dev.set_multipoint(str(payload["multipoint"]).lower() in ("on", "1", "true"))
+        if "wear" in payload:
+            dev.set_in_ear_detection(str(payload["wear"]).lower() in ("on", "1", "true"))
+        if payload.get("codec"):
+            if not payload.get("confirm_codec"):
+                print(
+                    "Changing codec reboots the headphones. Re-run with --confirm-codec.",
+                    file=sys.stderr,
+                )
+                exit_code[0] = 1
+            else:
+                dev.set_codec(str(payload["codec"]))
+                if not payload.get("waybar"):
+                    print(f"Codec → {payload['codec']} (device will reboot)")
+
+        if payload.get("waybar"):
+            print(format_waybar(dev.state, dev.state.device_name or "Something X"))
+        elif payload.get("status"):
+            print(format_status(dev.state, dev.state.device_name))
+        elif payload.get("battery") and not any(
+            payload.get(k) for k in ("anc", "eq", "spatial", "bass", "latency", "multipoint", "wear", "codec")
+        ):
+            print(format_battery(dev.state, dev.state.device_name))
+        elif payload.get("battery"):
+            print(format_battery(dev.state, dev.state.device_name))
 
         GLib.timeout_add(600, loop.quit)
         return False
 
+    def _ready() -> bool:
+        s = dev.state
+        if payload.get("waybar") or payload.get("battery") or payload.get("status"):
+            return s.left_battery >= 0 or s.right_battery >= 0 or s.headphone_battery >= 0
+        return dev._activated or s.left_battery >= 0 or s.model_base is not None
+
     def _on_state_changed(_d):
-        if dev.state.left_battery >= 0 or dev.state.right_battery >= 0:
+        if _ready():
             _act()
 
     def _on_timeout():
+        if payload.get("waybar"):
+            connected = dev.state.left_battery >= 0 or dev.state.headphone_battery >= 0
+            print(format_waybar(dev.state, connected=connected))
+            loop.quit()
+            return False
         print("Timeout: device did not respond in time.", file=sys.stderr)
         exit_code[0] = 1
         loop.quit()
@@ -285,16 +493,26 @@ def _print_help():
         "  something-x                             launch GUI\n"
         "  something-x --background                start in tray only (no window)\n"
         "  something-x --battery                   print battery levels\n"
-        "  something-x --anc off|on|transparency   set ANC mode\n"
-        "  something-x --eq balanced|bass|treble|voice  set EQ preset\n"
+        "  something-x --status                    print battery, ANC, EQ, extras\n"
+        "  something-x --waybar                    Waybar JSON (text, tooltip, class)\n"
+        "  something-x --anc off|high|mid|low|adaptive|transparency\n"
+        "  something-x --eq balanced|bass|treble|voice|custom|advanced\n"
+        "  something-x --spatial off|fixed|head    Headphone (1) spatial audio\n"
+        "  something-x --bass off|1-5              Headphone (1) bass boost\n"
+        "  something-x --latency on|off            low latency\n"
+        "  something-x --multipoint on|off         dual connection\n"
+        "  something-x --wear on|off               wear detection\n"
+        "  something-x --codec aac|ldac --confirm-codec\n"
         "  something-x --device AA:BB:CC:DD:EE:FF  target specific device\n"
         "  something-x --version                   print version and exit\n"
+        "\nWhen the GUI or tray is already running, CLI commands reuse that\n"
+        "RFCOMM session instead of opening a second connection.\n"
     )
 
 
 def main():
     argv = sys.argv[1:]
-    cli_flags = {"--battery", "--anc", "--eq"}
+    from .cli import CLI_FLAGS
 
     if "--help" in argv or "-h" in argv:
         _print_help()
@@ -306,7 +524,7 @@ def main():
         print(f"something-x {__version__}")
         sys.exit(0)
 
-    if any(f in argv for f in cli_flags):
+    if any(f in argv for f in CLI_FLAGS):
         sys.exit(_run_cli(argv))
 
     start_background = "--background" in argv or "-B" in argv

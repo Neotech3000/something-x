@@ -109,11 +109,14 @@ class _SNIItem(dbus.service.Object):
 class SomethingXTray(GObject.Object):
     """StatusNotifierItem tray icon. Shows battery on hover; icon adapts to device type."""
 
-    def __init__(self, bt_manager: BluetoothManager, on_show_window):
+    def __init__(self, bt_manager: BluetoothManager, on_show_window, window=None):
         super().__init__()
         self._bt = bt_manager
         self._on_show = on_show_window
+        self._window = window
         self._item: _SNIItem | None = None
+        self._nd_handler = 0
+        self._watched = None
         self._setup()
         bt_manager.connect("devices-changed", self._on_devices_changed)
 
@@ -131,16 +134,43 @@ class SomethingXTray(GObject.Object):
         except Exception as exc:
             print(f"[tray] SNI setup failed: {exc}")
 
+    def _watch_protocol(self, nd):
+        if nd is self._watched:
+            return
+        if self._watched is not None and self._nd_handler:
+            try:
+                self._watched.disconnect(self._nd_handler)
+            except Exception:
+                pass
+        self._watched = nd
+        self._nd_handler = 0
+        if nd is not None:
+            self._nd_handler = nd.connect("state-changed", lambda *_: self._on_devices_changed(self._bt))
+
     def _on_devices_changed(self, _manager):
         if not self._item:
             return
+        from .cli import format_battery
+        from .protocol import ANCMode
+
         nothing_devs = self._bt.get_nothing_devices()
         connected = [d for d in nothing_devs if d.connected]
+        nd = None
+        if self._window is not None:
+            nd, _bt = self._window.connected_nothing_device()
+        self._watch_protocol(nd)
         if connected:
             dev = connected[0]
-            parts = []
-            if dev.battery is not None:
-                parts.append(f"{dev.name}: {dev.battery}%")
+            parts = [dev.name]
+            if nd is not None:
+                batt = format_battery(nd.state, dev.name)
+                if batt and batt != "No battery data received.":
+                    parts.append(batt)
+                anc = ANCMode.LABELS.get(nd.state.anc_mode)
+                if anc:
+                    parts.append(f"ANC: {anc}")
+            elif dev.battery is not None:
+                parts.append(f"{dev.battery}%")
             self._item.set_tooltip("Something X", "\n".join(parts) if parts else "Connected")
             self._item.set_icon(device_icon_name(dev))
         else:

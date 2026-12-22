@@ -54,6 +54,45 @@ class Theme:
     font_family: str = ""
 
 
+def _omarchy_colors_paths() -> list[str]:
+    home = os.path.expanduser("~")
+    state = os.environ.get("XDG_STATE_HOME") or os.path.join(home, ".local", "state")
+    return [
+        os.path.join(state, "omarchy", "current", "theme", "colors.toml"),
+        os.path.join(home, ".config", "omarchy", "current", "theme", "colors.toml"),
+    ]
+
+
+def load_omarchy_colors() -> dict[str, str]:
+    """Read Omarchy's active colors.toml. Missing files are ignored."""
+    try:
+        import tomllib
+    except ImportError:  # pragma: no cover
+        return {}
+    for path in _omarchy_colors_paths():
+        try:
+            with open(path, "rb") as f:
+                data = tomllib.load(f)
+            if isinstance(data, dict):
+                return {str(k): str(v) for k, v in data.items() if isinstance(v, str)}
+        except (FileNotFoundError, OSError, tomllib.TOMLDecodeError):
+            continue
+    return {}
+
+
+def theme_from_omarchy(colors: dict[str, str] | None = None) -> Theme | None:
+    colors = colors if colors is not None else load_omarchy_colors()
+    if not colors:
+        return None
+    accent = colors.get("accent") or colors.get("red") or Theme.accent
+    bg = colors.get("background") or colors.get("dark_background") or Theme.bg_color
+    if not (isinstance(accent, str) and accent.startswith("#") and len(accent) >= 7):
+        accent = Theme.accent
+    if not (isinstance(bg, str) and bg.startswith("#") and len(bg) >= 7):
+        bg = Theme.bg_color
+    return Theme(accent=accent[:7], bg_color=bg[:7])
+
+
 def load() -> Theme:
     try:
         with open(_THEME_FILE) as f:
@@ -64,7 +103,8 @@ def load() -> Theme:
         valid = {k: v for k, v in data.items() if k in Theme.__dataclass_fields__}
         return Theme(**valid)
     except (FileNotFoundError, json.JSONDecodeError, TypeError):
-        return Theme()
+        omarchy = theme_from_omarchy()
+        return omarchy if omarchy is not None else Theme()
 
 
 def save(t: Theme) -> None:

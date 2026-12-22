@@ -41,6 +41,7 @@ nothing_app = ["data/*.css", "data/*.desktop"]
 
 [project.optional-dependencies]
 dev = ["ruff", "pytest", "pytest-cov"]
+tray = ["dbus-python>=1.3"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

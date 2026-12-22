@@ -8,9 +8,8 @@ Built for [Omarchy](https://omarchy.org) · GTK4 · Pure black · JetBrains Mono
 [![PyPI](https://img.shields.io/pypi/v/something-x?color=red)](https://pypi.org/project/something-x/)
 [![AUR](https://img.shields.io/aur/version/something-x?color=red)](https://aur.archlinux.org/packages/something-x)
 [![License: MIT](https://img.shields.io/badge/license-MIT-red.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Linux-lightgrey)](https://github.com/SoaOaoS/something-x)
-[![CI](https://github.com/SoaOaoS/something-x/actions/workflows/ci.yml/badge.svg)](https://github.com/SoaOaoS/something-x/actions/workflows/ci.yml)
-[![Coverage](https://img.shields.io/badge/coverage-tracked-red)](https://github.com/SoaOaoS/something-x/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/platform-Linux-lightgrey)](https://github.com/Neotech3000/something-x)
+[![CI](https://github.com/Neotech3000/something-x/actions/workflows/ci.yml/badge.svg)](https://github.com/Neotech3000/something-x/actions/workflows/ci.yml)
 
 </div>
 
@@ -20,15 +19,16 @@ Built for [Omarchy](https://omarchy.org) · GTK4 · Pure black · JetBrains Mono
 
 | | Feature | Details |
 |---|---|---|
-| 🎧 | **Earbud visual** | Cairo-rendered glowing battery rings for L / R / Case, live updates |
-| 🔇 | **ANC control** | Off · Noise Cancellation · Transparency over real RFCOMM protocol |
-| 🎵 | **EQ presets** | Balanced · More Bass · More Treble · Voice |
+| 🎧 | **Device visual** | Cairo earbud rings (L / R / Case) or a single over-ear Headphone (1) battery ring |
+| 🔇 | **ANC control** | Off · Transparency · Low · Mid · High · Adaptive on Headphone (1); Off · ANC · Transparency on earbuds |
+| 🎵 | **EQ presets** | Balanced · Voice · More Treble · More Bass · Custom (3-band) · Advanced (8-band) on Headphone (1) |
+| 🌐 | **Headphone extras** | Spatial Audio, Bass Boost, Low Latency, Multipoint, wear detection, control remapping, AAC/LDAC |
 | 🔊 | **Volume slider** | Direct PulseAudio / PipeWire A2DP sink control via `pactl` |
 | 💾 | **Per-device profiles** | ANC + EQ saved per device address, restored automatically on reconnect |
-| 🔋 | **Battery notifications** | Desktop alerts at 20 %, 15 %, 10 %, and 5 % per earbud and case |
+| 🔋 | **Battery notifications** | Desktop alerts at 20 %, 15 %, 10 %, and 5 % |
 | 🔗 | **Auto-connect RFCOMM** | Connects to the device protocol as soon as BlueZ reports it paired |
 | 🏃 | **Background mode** | Closing the window keeps the app running; relaunch to reopen |
-| 💻 | **CLI** | Control your earbuds from the terminal without opening the GUI |
+| 💻 | **CLI + Waybar** | Control devices from the terminal; `--waybar` JSON for the Omarchy bar |
 | 📱 | **Device discovery** | BlueZ D-Bus scan with Nothing / CMF devices highlighted |
 | ℹ️ | **Device info** | Firmware version and serial number read over RFCOMM |
 
@@ -42,11 +42,14 @@ Built for [Omarchy](https://omarchy.org) · GTK4 · Pure black · JetBrains Mono
 | Nothing Ear (2) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Nothing Ear (a) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Nothing Ear (stick) | ✅ | — | ✅ | ✅ | ✅ |
+| Nothing Headphone (1) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | CMF Buds / Buds Pro | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Nothing Phone (1/2) | ✅ | — | — | — | — |
 | Other Bluetooth devices | ✅* | — | — | ✅ | — |
 
 <sub>* via BlueZ `Battery1` interface · RFCOMM features require an active connection</sub>
+
+Headphone (1) is detected by Bluetooth name and confirmed with model ID `B170` (`C01C` → `70 b1`).
 
 ---
 
@@ -54,10 +57,10 @@ Built for [Omarchy](https://omarchy.org) · GTK4 · Pure black · JetBrains Mono
 
 ### Arch / Omarchy (recommended)
 
-Install system dependencies first:
+Install system dependencies first. PyGObject, GTK4, and libadwaita must come from pacman — do not pip-build them:
 
 ```bash
-sudo pacman -S python-gobject python-dbus python-cairo gtk4 libadwaita
+sudo pacman -S python python-gobject python-cairo python-dbus gtk4 libadwaita bluez libpulse libnotify
 ```
 
 Then install from **AUR**:
@@ -67,10 +70,21 @@ yay -S something-x
 # or: paru -S something-x
 ```
 
-Or via **pip**:
+Or from source in a venv that can see the system GTK bindings:
 
 ```bash
-pip install something-x
+git clone https://github.com/Neotech3000/something-x
+cd something-x
+python -m venv --system-site-packages .venv
+.venv/bin/pip install -e .
+.venv/bin/something-x
+```
+
+User install against system packages:
+
+```bash
+pip install --user --no-deps something-x
+# PyGObject / GTK4 / libadwaita stay the pacman copies
 ```
 
 ### Other distros
@@ -99,21 +113,12 @@ pip install something-x
 <summary>NixOS</summary>
 
 ```bash
-nix run github:SoaOaoS/something-x
+nix run github:Neotech3000/something-x
 ```
 
 A `flake.nix` is included for reproducible builds.
 
 </details>
-
-### Run from source
-
-```bash
-git clone https://github.com/SoaOaoS/something-x
-cd something-x
-pip install -e .
-something-x
-```
 
 ---
 
@@ -129,63 +134,68 @@ something-x
 2. **Home** — lists all paired Bluetooth devices; Nothing / CMF devices get a `NOTHING` badge
 3. **Scan** — tap `SCAN FOR DEVICES` to run a 30 s BlueZ discovery
 4. **Device page** — tap a card to open controls:
-   - Battery rings (L / R / Case) update in real time
+   - Earbuds show L / R / Case rings; Headphone (1) shows one battery ring with charging and worn status
    - ANC and EQ apply immediately over RFCOMM and are saved to your profile
+   - Headphone (1) also exposes Spatial Audio, Bass Boost, Low Latency, Multipoint, wear detection, button/roller remapping, and codec
+   - Changing AAC/LDAC asks for confirmation because the headphones reboot
    - Volume slider drives the A2DP sink via `pactl`
-   - Firmware version and serial number appear after RFCOMM connects
 5. **Close** — hides to background; run `something-x` again to reopen
+
+The Headphone (1) RFCOMM channel accepts only one client. If the GUI or tray is running, CLI commands reuse that session.
 
 ### CLI
 
-Control your earbuds without opening the GUI:
-
 ```bash
-# Battery levels
+# Battery levels (prints "Headphone:" on Headphone (1))
 something-x --battery
 
 # ANC mode
 something-x --anc off
-something-x --anc on
+something-x --anc high
+something-x --anc mid
+something-x --anc low
+something-x --anc adaptive
 something-x --anc transparency
 
 # EQ preset
 something-x --eq balanced
-something-x --eq bass
-something-x --eq treble
 something-x --eq voice
+something-x --eq treble
+something-x --eq bass
+something-x --eq custom
 
-# Combine
-something-x --anc on --eq bass
+# Headphone (1) extras
+something-x --spatial head
+something-x --bass 3
+something-x --latency on
+something-x --multipoint on
+something-x --wear on
+something-x --codec ldac --confirm-codec
+
+# Status bar
+something-x --waybar
+something-x --status
 
 # Target a specific device by address
 something-x --device AA:BB:CC:DD:EE:FF --battery
 ```
 
----
+### Waybar
 
-## Development releases
-
-The `develop` branch publishes pre-release builds to PyPI automatically as `something-x-dev`:
-
-```bash
-pip install something-x-dev
-something-x-dev
+```json
+"custom/something-x": {
+    "exec": "something-x --waybar",
+    "return-type": "json",
+    "interval": 15,
+    "tooltip": true
+}
 ```
 
-Dev builds use version numbers like `1.3.0.dev42`. Not for production use.
+`--waybar` prints `text`, `tooltip`, `class`, and `percentage`. Classes include battery level plus ANC state (`anc-high`, `anc-off`, `charging`, `worn`, …).
 
----
+### Omarchy theme
 
-## Releases & versioning
-
-Pushing to `main` triggers automatic versioning, a GitHub Release, a PyPI publish, and an AUR update — all from Conventional Commits:
-
-| Commit prefix | Version bump |
-|---|---|
-| `feat!:` / `BREAKING CHANGE:` | Major `x.0.0` |
-| `feat:` | Minor `1.x.0` |
-| `fix:` / `perf:` / `refactor:` | Patch `1.0.x` |
-| `docs:` / `chore:` / `style:` / `ci:` / `test:` | No release |
+If `~/.config/something-x/theme.json` is absent, Something X reads Omarchy's active `colors.toml` from `~/.local/state/omarchy/current/theme/` (or the older `~/.config/omarchy/current/theme/` path) and applies accent and background. Missing theme files fall back to the built-in Nothing palette.
 
 ---
 
@@ -196,14 +206,16 @@ nothing_app/
 ├── application.py   Adw.Application — lifecycle, CSS, CLI arg handling, background mode
 ├── window.py        AdwNavigationView — home ↔ device routing, RFCOMM auto-connect manager
 ├── bluetooth.py     BlueZ D-Bus manager — device discovery, connect/disconnect signals
-├── protocol.py      Nothing Ear 0x55 RFCOMM protocol (reverse-engineered from APK)
+├── protocol.py      Nothing 0x55 RFCOMM protocol
+├── ipc.py           Session D-Bus bridge so CLI/Waybar share the GUI RFCOMM connection
+├── cli.py           Battery / Waybar / status formatting
 ├── profiles.py      Per-device ANC/EQ persistence (~/.config/something-x/profiles.json)
 ├── splash.py        Animated splash screen (Cairo, typewriter, ripple rings)
 ├── data/
 │   └── style.css    Glass-morphism CSS theme
 └── pages/
     ├── home.py      Device list + scan button
-    └── device.py    ANC / EQ / volume / settings + Cairo earbud visual
+    └── device.py    ANC / EQ / volume / settings + Cairo device visual
 ```
 
 ### Protocol

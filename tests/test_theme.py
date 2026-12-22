@@ -59,6 +59,21 @@ def test_load_missing_file_returns_defaults():
     assert t == Theme()
 
 
+def test_load_missing_file_uses_omarchy_colors(tmp_path, monkeypatch):
+    colors = tmp_path / "colors.toml"
+    colors.write_text('accent = "#7aa2f7"\nbackground = "#1a1b26"\n')
+    monkeypatch.setattr("nothing_app.theme._omarchy_colors_paths", lambda: [str(colors)])
+    t = load()
+    assert t.accent == "#7aa2f7"
+    assert t.bg_color == "#1a1b26"
+
+
+def test_omarchy_missing_files_degrade_to_defaults(monkeypatch):
+    monkeypatch.setattr("nothing_app.theme._omarchy_colors_paths", lambda: ["/no/such/omarchy/colors.toml"])
+    t = load()
+    assert t == Theme()
+
+
 def test_load_bad_json_returns_defaults(tmp_path):
     (tmp_path / "theme.json").write_text("not json")
     t = load()

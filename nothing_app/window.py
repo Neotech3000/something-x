@@ -37,19 +37,29 @@ class SomethingXWindow(Adw.ApplicationWindow):
     def _autoconnect_existing(self):
         for dev in self._bt.get_nothing_devices():
             if dev.connected:
-                self._start_nothing_device(dev.path, dev.address)
+                self._start_nothing_device(dev.path, dev.address, dev.name)
 
-    def _start_nothing_device(self, path: str, address: str):
+    def _start_nothing_device(self, path: str, address: str, name: str = ""):
         if path in self._nothing_devices:
             return
-        nd = NothingDevice(address)
+        nd = NothingDevice(address, name=name)
         self._nothing_devices[path] = nd
         nd.connect_rfcomm()
+
+    def connected_nothing_device(self):
+        for path, nd in self._nothing_devices.items():
+            bt = self._bt.devices.get(path)
+            if bt and bt.connected:
+                return nd, bt
+        if self._nothing_devices:
+            path, nd = next(iter(self._nothing_devices.items()))
+            return nd, self._bt.devices.get(path)
+        return None, None
 
     def _on_bt_connected(self, _mgr, path: str):
         dev = self._bt.devices.get(path)
         if dev and dev.is_nothing:
-            self._start_nothing_device(path, dev.address)
+            self._start_nothing_device(path, dev.address, dev.name)
             if profiles.get_notify_prefs(dev.address).get("connect", True):
                 name = profiles.get_nickname(dev.address) or dev.name
                 _send_notify("Something X", f"{name} connected")
