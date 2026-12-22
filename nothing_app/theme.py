@@ -7,6 +7,7 @@ _DIR = os.path.expanduser("~/.config/something-x")
 _THEME_FILE = os.path.join(_DIR, "theme.json")
 
 ACCENT_PRESETS: list[tuple[str, str]] = [
+    ("#EC232B", "Nothing Red"),
     ("#e83535", "Red"),
     ("#3b82f6", "Blue"),
     ("#10b981", "Emerald"),
@@ -45,13 +46,53 @@ FONT_PRESETS: list[tuple[str, str]] = [
 
 @dataclass
 class Theme:
-    accent: str = "#e83535"
+    accent: str = "#EC232B"
     bg_color: str = "#000000"
     window_opacity: float = 1.0
     card_opacity: float = 1.0
     blur: int = 0
     texture: str = "none"
     font_family: str = ""
+    omarchy_sync: bool = False
+
+
+def _omarchy_colors_paths() -> list[str]:
+    home = os.path.expanduser("~")
+    state = os.environ.get("XDG_STATE_HOME") or os.path.join(home, ".local", "state")
+    return [
+        os.path.join(state, "omarchy", "current", "theme", "colors.toml"),
+        os.path.join(home, ".config", "omarchy", "current", "theme", "colors.toml"),
+    ]
+
+
+def load_omarchy_colors() -> dict[str, str]:
+    """Read Omarchy's active colors.toml. Missing files are ignored."""
+    try:
+        import tomllib
+    except ImportError:  # pragma: no cover
+        return {}
+    for path in _omarchy_colors_paths():
+        try:
+            with open(path, "rb") as f:
+                data = tomllib.load(f)
+            if isinstance(data, dict):
+                return {str(k): str(v) for k, v in data.items() if isinstance(v, str)}
+        except (FileNotFoundError, OSError, tomllib.TOMLDecodeError):
+            continue
+    return {}
+
+
+def theme_from_omarchy(colors: dict[str, str] | None = None) -> Theme | None:
+    colors = colors if colors is not None else load_omarchy_colors()
+    if not colors:
+        return None
+    accent = colors.get("accent") or colors.get("red") or Theme.accent
+    bg = colors.get("background") or colors.get("dark_background") or Theme.bg_color
+    if not (isinstance(accent, str) and accent.startswith("#") and len(accent) >= 7):
+        accent = Theme.accent
+    if not (isinstance(bg, str) and bg.startswith("#") and len(bg) >= 7):
+        bg = Theme.bg_color
+    return Theme(accent=accent[:7], bg_color=bg[:7])
 
 
 def load() -> Theme:
@@ -62,9 +103,21 @@ def load() -> Theme:
         if "card_blur" in data and "blur" not in data:
             data["blur"] = data.pop("card_blur")
         valid = {k: v for k, v in data.items() if k in Theme.__dataclass_fields__}
-        return Theme(**valid)
+        return apply_omarchy_sync(Theme(**valid))
     except (FileNotFoundError, json.JSONDecodeError, TypeError):
         return Theme()
+
+
+def apply_omarchy_sync(t: Theme) -> Theme:
+    """Overlay Omarchy accent/background when the user opted in."""
+    if not t.omarchy_sync:
+        return t
+    omarchy = theme_from_omarchy()
+    if omarchy is None:
+        return t
+    t.accent = omarchy.accent
+    t.bg_color = omarchy.bg_color
+    return t
 
 
 def save(t: Theme) -> None:
@@ -174,26 +227,14 @@ def generate_css(t: Theme) -> str:
 @define-color accent_fg_color #ffffff;
 
 @keyframes dot-pulse {{
-    0%, 100% {{ box-shadow: 0 0 6px {a(0.62)}; }}
-    50%       {{ box-shadow: 0 0 14px {a(0.92)}, 0 0 28px {a(0.20)}; }}
+    0% {{ opacity: 1; }}
+    50% {{ opacity: 0.7; }}
+    100% {{ opacity: 1; }}
 }}
 @keyframes scan-bloom {{
-    0%, 100% {{
-        box-shadow:
-            0 0 0 1px {a(0.12)},
-            0 4px 24px {a(0.38)},
-            0 12px 48px {a(0.15)},
-            inset 0 1px 0 rgba(255,148,148,0.24),
-            inset 0 -1px 0 rgba(0,0,0,0.38);
-    }}
-    50% {{
-        box-shadow:
-            0 0 0 1px {a(0.22)},
-            0 4px 34px {a(0.54)},
-            0 12px 68px {a(0.24)},
-            inset 0 1px 0 rgba(255,148,148,0.30),
-            inset 0 -1px 0 rgba(0,0,0,0.38);
-    }}
+    0% {{ opacity: 1; }}
+    50% {{ opacity: 0.92; }}
+    100% {{ opacity: 1; }}
 }}
 
 window, .background {{ background-color: {bg}; }}
@@ -226,24 +267,33 @@ scrolledwindow, viewport {{ background-color: transparent; }}
 }}
 
 .anc-button.active, .anc-button:checked {{
-    background: linear-gradient(160deg, {acc} 0%, {dark} 100%);
-    box-shadow: 0 2px 16px {a(0.38)}, inset 0 1px 0 rgba(255,255,255,0.20);
+    background: #F2F2F2;
+    color: #111111;
+    box-shadow: none;
 }}
 .anc-button.active:hover, .anc-button:checked:hover {{
-    background: linear-gradient(160deg, {hover} 0%, {darker} 100%);
+    background: #FFFFFF;
 }}
 .eq-button.active, .eq-button:checked {{
-    background: linear-gradient(160deg, {acc} 0%, {dark} 100%);
+    background: #F2F2F2;
     border-color: transparent;
-    box-shadow: 0 2px 16px {a(0.36)}, inset 0 1px 0 rgba(255,255,255,0.20);
+    color: #111111;
+    box-shadow: none;
 }}
 .eq-button.active:hover, .eq-button:checked:hover {{
-    background: linear-gradient(160deg, {hover} 0%, {darker} 100%);
+    background: #FFFFFF;
+}}
+.eq-custom.active, .eq-custom:checked {{
+    background: {acc};
+    color: #FFFFFF;
 }}
 
 scale trough highlight {{
-    background: linear-gradient(90deg, {darkest} 0%, {acc} 65%, {hover} 100%);
-    box-shadow: 0 0 10px {a(0.36)};
+    background: #F2F2F2;
+    box-shadow: none;
+}}
+.nx-adv-slider trough highlight {{
+    background: #1C1C1C;
 }}
 scale slider:active {{
     box-shadow:
@@ -254,9 +304,9 @@ scale slider:active {{
 }}
 
 switch:checked {{
-    background: linear-gradient(160deg, {acc} 0%, {dark} 100%);
-    border-color: {a(0.18)};
-    box-shadow: 0 0 14px {a(0.32)}, 0 0 36px {a(0.10)}, inset 0 2px 6px rgba(0,0,0,0.20);
+    background: #F2F2F2;
+    border-color: transparent;
+    box-shadow: none;
 }}
 
 .scan-button {{

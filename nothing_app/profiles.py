@@ -58,6 +58,26 @@ def set_nickname(address: str, name: str | None):
     _save_all(data)
 
 
+# ── Headphone colorway override ───────────────────────────────────────────────
+
+_COLORWAY_VALUES = frozenset({"auto", "black", "white"})
+
+
+def get_colorway(address: str) -> str:
+    value = _load_all().get(address, {}).get("colorway", "auto")
+    return value if value in _COLORWAY_VALUES else "auto"
+
+
+def set_colorway(address: str, colorway: str | None):
+    data = _load_all()
+    entry = data.setdefault(address, {})
+    if colorway in ("black", "white"):
+        entry["colorway"] = colorway
+    else:
+        entry.pop("colorway", None)
+    _save_all(data)
+
+
 # ── Notification preferences ──────────────────────────────────────────────────
 
 

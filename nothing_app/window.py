@@ -6,11 +6,11 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Gtk, Adw
 
-from . import __version__, profiles
+from . import profiles
 from .bluetooth import BluetoothDevice, BluetoothManager
 from .protocol import NothingDevice
-from .pages.home import HomePage
 from .pages.device import DevicePage
+from .pages.home import HomePage
 
 
 def _send_notify(summary: str, body: str, icon: str = "audio-headphones"):
@@ -25,31 +25,57 @@ def _send_notify(summary: str, body: str, icon: str = "audio-headphones"):
 class SomethingXWindow(Adw.ApplicationWindow):
     def __init__(self, bt_manager: BluetoothManager, **kwargs):
         super().__init__(**kwargs)
-        self.set_default_size(420, 780)
+        self.set_default_size(840, 660)
         self.set_resizable(True)
         self._bt = bt_manager
         self._nothing_devices: dict[str, NothingDevice] = {}
         self._bt_conn_handler = bt_manager.connect("device-connected", self._on_bt_connected)
         self._bt_disc_handler = bt_manager.connect("device-disconnected", self._on_bt_disconnected)
+        self.connect("map", self._on_map)
+        self.connect("unmap", self._on_unmap)
         self._build()
         self._autoconnect_existing()
+
+    def _on_map(self, *_args):
+        from .protocol import set_ui_visible
+
+        set_ui_visible(True)
+        for nd in self._nothing_devices.values():
+            nd.resume_wear_poll()
+
+    def _on_unmap(self, *_args):
+        from .protocol import set_ui_visible
+
+        set_ui_visible(False)
+        for nd in self._nothing_devices.values():
+            nd.stop_wear_poll()
 
     def _autoconnect_existing(self):
         for dev in self._bt.get_nothing_devices():
             if dev.connected:
-                self._start_nothing_device(dev.path, dev.address)
+                self._start_nothing_device(dev.path, dev.address, dev.name)
 
-    def _start_nothing_device(self, path: str, address: str):
+    def _start_nothing_device(self, path: str, address: str, name: str = ""):
         if path in self._nothing_devices:
             return
-        nd = NothingDevice(address)
+        nd = NothingDevice(address, name=name)
         self._nothing_devices[path] = nd
         nd.connect_rfcomm()
+
+    def connected_nothing_device(self):
+        for path, nd in self._nothing_devices.items():
+            bt = self._bt.devices.get(path)
+            if bt and bt.connected:
+                return nd, bt
+        if self._nothing_devices:
+            path, nd = next(iter(self._nothing_devices.items()))
+            return nd, self._bt.devices.get(path)
+        return None, None
 
     def _on_bt_connected(self, _mgr, path: str):
         dev = self._bt.devices.get(path)
         if dev and dev.is_nothing:
-            self._start_nothing_device(path, dev.address)
+            self._start_nothing_device(path, dev.address, dev.name)
             if profiles.get_notify_prefs(dev.address).get("connect", True):
                 name = profiles.get_nickname(dev.address) or dev.name
                 _send_notify("Something X", f"{name} connected")
@@ -82,6 +108,19 @@ class SomethingXWindow(Adw.ApplicationWindow):
         self._nav = nav
         nav.push(self._make_home_nav_page())
 
+    def _pack_quit_button(self, header: Adw.HeaderBar):
+        btn = Gtk.Button()
+        btn.add_css_class("nx-icon-btn")
+        btn.set_child(Gtk.Image.new_from_icon_name("application-exit-symbolic"))
+        btn.set_tooltip_text("Quit Something X")
+        btn.set_action_name("app.quit")
+        header.pack_end(btn)
+
+    def close_rfcomm(self):
+        for nd in list(self._nothing_devices.values()):
+            nd.disconnect_rfcomm()
+        self._nothing_devices.clear()
+
     def _make_home_nav_page(self) -> Adw.NavigationPage:
         nav_page = Adw.NavigationPage()
         nav_page.set_tag("home")
@@ -91,40 +130,14 @@ class SomethingXWindow(Adw.ApplicationWindow):
 
         header = Adw.HeaderBar()
         header.add_css_class("nothing-header")
-        title_widget = Adw.WindowTitle()
-        title_widget.set_title("Something X")
-        title_widget.set_subtitle(__version__)
-        header.set_title_widget(title_widget)
-
-        quit_btn = Gtk.Button(label="Quit")
-        quit_btn.set_tooltip_text("Quit the app and stop background process")
-        quit_btn.connect("clicked", lambda _: self.get_application().quit())
-        header.pack_start(quit_btn)
-
-        close_btn = Gtk.Button(label="Close")
-        close_btn.set_tooltip_text("Hide window, keep running in background")
-        close_btn.connect("clicked", lambda _: self.hide())
-        header.pack_start(close_btn)
-
-        theme_btn = Gtk.Button.new_from_icon_name("preferences-color-symbolic")
-        theme_btn.set_tooltip_text("Appearance")
-        theme_btn.connect("clicked", self._open_theme_page)
-        header.pack_end(theme_btn)
-
-        bt_btn = Gtk.Button.new_from_icon_name("bluetooth-symbolic")
-        bt_btn.set_tooltip_text("Bluetooth settings")
-        bt_btn.connect("clicked", self._open_bt_settings)
-        header.pack_end(bt_btn)
-
-        refresh_btn = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
-        refresh_btn.set_tooltip_text("Refresh devices")
-        refresh_btn.connect("clicked", lambda _: self._bt.refresh())
-        header.pack_end(refresh_btn)
-
+        header.set_show_title(False)
+        self._pack_quit_button(header)
         toolbar_view.add_top_bar(header)
 
-        home_page = HomePage(bt_manager=self._bt)
+        home_page = HomePage(bt_manager=self._bt, nothing_devices=self._nothing_devices)
         home_page.connect("device-selected", self._on_device_selected)
+        home_page.connect("open-theme", lambda *_: self._open_theme_page(None))
+        home_page.connect("open-bluetooth", lambda *_: self._open_bt_settings(None))
         toolbar_view.set_content(home_page)
 
         nav_page.set_child(toolbar_view)
@@ -139,6 +152,7 @@ class SomethingXWindow(Adw.ApplicationWindow):
 
         header = Adw.HeaderBar()
         header.add_css_class("nothing-header")
+        self._pack_quit_button(header)
         toolbar_view.add_top_bar(header)
 
         nothing_dev = self._nothing_devices.get(bt_device.path)
@@ -162,6 +176,7 @@ class SomethingXWindow(Adw.ApplicationWindow):
         toolbar_view = Adw.ToolbarView()
         header = Adw.HeaderBar()
         header.add_css_class("nothing-header")
+        self._pack_quit_button(header)
         toolbar_view.add_top_bar(header)
 
         app = self.get_application()
@@ -176,7 +191,8 @@ class SomethingXWindow(Adw.ApplicationWindow):
         return nav_page
 
     def _on_device_selected(self, _home, bt_device: BluetoothDevice):
-        self._nav.push(self._make_device_nav_page(bt_device))
+        # Dashboard lives on the My devices page; keep the signal for compatibility.
+        return
 
     def _open_bt_settings(self, _btn):
         import subprocess

@@ -9,6 +9,14 @@ from gi.repository import GLib, GObject
 
 _DEBUG = bool(os.getenv("SOMETHING_X_DEBUG"))
 _QUIET = False
+_UI_VISIBLE = False
+_WEAR_POLL_MS = 5000
+
+
+def set_ui_visible(visible: bool):
+    """Pause wear polling while the window is hidden in tray/background mode."""
+    global _UI_VISIBLE
+    _UI_VISIBLE = bool(visible)
 
 
 def _log(*args, **kwargs):
@@ -39,18 +47,38 @@ _CMD_PROTO_VERSION = 0xC001  # activation handshake (isNeedActivate=true)
 _CMD_REMOTE_CONF = 0xC006  # GET_REMOTE_CONFIGURATION — serial number (UTF-8 string)
 _CMD_BATTERY = 0xC007
 _CMD_EARPHONE = 0xC00A
+_CMD_COLOR_ID = 0xC00C  # GET_REMOTE_COLOR_ID — 0x01 black, 0x09 white
 _CMD_NOISE_RED = 0xC01E  # get ANC state; payload [0x03] = request 3 entries
 _CMD_EQ_MODE = 0xC01F
 _CMD_HOST_VERSION = 0xC042  # GET_HOST_VERSION_DEVICE — firmware version (UTF-8 string)
+_CMD_MODEL_ID = 0xC01C  # GET device model; reply is 2 bytes LE (0xB170 → 70 b1)
+_CMD_INEAR = 0xC00E  # GET extra-feature table (wear detection is feature id 1)
+_CMD_GESTURES = 0xC018  # GET control mapping
+_CMD_DUAL = 0xC027  # GET multipoint / dual connection
+_CMD_CODEC = 0xC029  # GET audio codec
+_CMD_LATENCY = 0xC041  # GET low-latency mode
+_CMD_ADV_EQ_STATUS = 0xC04C  # GET advanced EQ switch
+_CMD_ADV_EQ = 0xC04D  # GET advanced 8-band curve
+_CMD_BASS = 0xC04E  # GET bass boost
+_CMD_SPATIAL = 0xC04F  # GET spatial audio
 
 # SET commands (0xF0xx) – app→device, ACK has bit15 cleared
 _CMD_SET_ACTIVATED = 0xF001  # activation response; no payload
+_CMD_SET_GESTURES = 0xF003  # payload: [0x01, side, control, gesture, action]
+_CMD_SET_INEAR = 0xF004  # payload: [0x01, 0x01, on]
 _CMD_SET_NOISE_RED = 0xF00F  # payload: [0x01, anc_val, 0x00]
-_CMD_SET_EQ = 0xF010  # payload: [eq_val]
+_CMD_SET_EQ = 0xF010  # payload: [eq_val] or [eq_val, 0x00]
+_CMD_SET_DUAL = 0xF01A  # payload: [on]
+_CMD_SET_CODEC = 0xF01C  # payload: [codec]; writing reboots the headphones
 _CMD_LISTENING_MODE = 0xC050  # GET listening-mode preset (B172 / B168)
 _CMD_SET_LISTENING_MODE = 0xF01D  # SET listening mode; payload: [level, 0x00]
+_CMD_SET_LATENCY = 0xF040  # payload: [1] on, [2] off
 _CMD_CUSTOM_EQ = 0xC044  # GET the 3-band parametric curve behind "Custom"
 _CMD_SET_CUSTOM_EQ = 0xF041  # SET that curve
+_CMD_SET_ADV_EQ_STATUS = 0xF04F  # payload: [on, 0x00]
+_CMD_SET_ADV_EQ = 0xF050  # SET advanced 8-band curve
+_CMD_SET_BASS = 0xF051  # payload: [enabled, wire_level]
+_CMD_SET_SPATIAL = 0xF052  # payload: [on, head_tracking]
 
 
 def _crc16(data: bytes) -> int:
@@ -82,6 +110,7 @@ _ANC_OFF = 5  # MODE_NOISE_REDUCTION_CLOSE
 _ANC_STRONG = 1  # MODE_NOISE_REDUCTION_STRONG  (confirmed working)
 _ANC_MEDIUM = 2  # MODE_NOISE_REDUCTION_MEDIUM
 _ANC_WEAK = 3  # MODE_NOISE_REDUCTION_WEAK
+_ANC_ADAPTIVE = 4  # MODE_NOISE_REDUCTION_ADAPTIVE
 _ANC_TRANSPARENCY = 7  # MODE_PASS_THROUGH
 
 # ── Legacy 0x03/0x02 protocol (ch17 status-only stream) ──────────────────────
@@ -103,16 +132,79 @@ class ANCMode:
     OFF = 0
     NOISE_CANCELLATION = 1
     TRANSPARENCY = 2
-    LABELS = {OFF: "Off", NOISE_CANCELLATION: "ANC", TRANSPARENCY: "Transparency"}
+    HIGH = 3
+    MID = 4
+    LOW = 5
+    ADAPTIVE = 6
+    LABELS = {
+        OFF: "Off",
+        NOISE_CANCELLATION: "ANC",
+        TRANSPARENCY: "Transparency",
+        HIGH: "High",
+        MID: "Mid",
+        LOW: "Low",
+        ADAPTIVE: "Adaptive",
+    }
 
 
+# Nothing Ear / Headphone EQ wire values (C01F / F010). Confirmed against
+# swift-nothing-ear, BudsLink, and hardware notes: 0 Balanced, 1 Voice,
+# 2 More Treble, 3 More Bass, 5 Custom. something-x previously swapped
+# More Bass and Voice.
 EQ_PRESETS = {
     "Balanced": 0,
-    "More Bass": 1,
+    "Voice": 1,
     "More Treble": 2,
-    "Voice": 3,
+    "More Bass": 3,
 }
 EQ_PRESET_NAMES = {v: k for k, v in EQ_PRESETS.items()}
+EQ_PRESET_NAMES[5] = "Custom"
+EQ_PRESET_NAMES[6] = "Advanced"
+
+HEADPHONE_EQ_PRESETS = {
+    "Balanced": 0,
+    "Voice": 1,
+    "More Treble": 2,
+    "More Bass": 3,
+    "Custom": 5,
+    "Advanced": 6,
+}
+
+HEADPHONE_MODELS = frozenset({"B170"})
+MODEL_ID_B170 = 0xB170
+
+SPATIAL_OFF = "off"
+SPATIAL_FIXED = "fixed"
+SPATIAL_HEAD = "head"
+SPATIAL_MODES = (SPATIAL_OFF, SPATIAL_FIXED, SPATIAL_HEAD)
+
+CODEC_AAC = 0
+CODEC_LDAC = 2
+CODEC_NAMES = {CODEC_AAC: "AAC", CODEC_LDAC: "LDAC"}
+
+# Headphone (1) control slots: (side, control, gesture)
+HP_CTRL_BUTTON_PRESS = (0x06, 0x0A, 0x01)
+HP_CTRL_BUTTON_HOLD = (0x06, 0x0A, 0x07)
+HP_CTRL_ROLLER_HOLD = (0x06, 0x01, 0x07)
+
+HP_CONTROL_ACTIONS = {
+    "None": 0x01,
+    "Noise control": 0x0A,
+    "Voice assistant": 0x0B,
+    "Spatial audio": 0x1B,
+    "Mic mute": 0x1D,
+    "Channel hop": 0x20,
+    "Next EQ preset": 0x22,
+}
+HP_CONTROL_ACTION_NAMES = {v: k for k, v in HP_CONTROL_ACTIONS.items()}
+HP_ROLLER_ACTIONS = {
+    "None": 0x01,
+    "Noise control": 0x0A,
+}
+
+ADVANCED_EQ_BANDS = (55, 110, 220, 440, 1320, 3300, 6600, 13200)
+ADVANCED_EQ_RANGE = (-12, 12)
+ADVANCED_EQ_TYPES = (0, 1, 1, 1, 1, 1, 1, 2)  # low shelf, peaking..., high shelf
 
 # CMF Buds Pro 2 / CMF Buds (B172 / B168) do not use the Nothing Ear EQ presets
 # above. They expose "listening modes": a different command, a different value
@@ -228,6 +320,7 @@ _SKU_TO_MODEL_BASE = {
         (("63", "64", "65", "66", "67", "68", "71", "72", "73"), "B162"),
         (("76", "77", "78", "79", "80", "81", "82", "83"), "B172"),
         (("11200005",), "B174"),
+        (("B170",), "B170"),
     )
     for sku in skus
 }
@@ -253,25 +346,162 @@ def _resolve_model_base(serial: str | None) -> str | None:
     return _SKU_TO_MODEL_BASE.get(sku)
 
 
+COLORWAY_AUTO = "auto"
+COLORWAY_BLACK = "black"
+COLORWAY_WHITE = "white"
+_COLOR_ID_MAP = {0x01: COLORWAY_BLACK, 0x09: COLORWAY_WHITE}
+_SERIAL_SKU_COLORWAY = {"603": COLORWAY_BLACK, "606": COLORWAY_WHITE}
+
+
+def parse_color_id(payload: bytes) -> str | None:
+    """Decode a C00C reply. 0x01 is black and 0x09 is white."""
+    if not payload:
+        return None
+    mapped = _COLOR_ID_MAP.get(payload[0])
+    if mapped:
+        return mapped
+    for byte in payload[1:]:
+        mapped = _COLOR_ID_MAP.get(byte)
+        if mapped:
+            return mapped
+    return None
+
+
+def colorway_from_serial(serial: str | None) -> str | None:
+    """Headphone (1) serials starting with M3 encode SKU in characters 4–6."""
+    if not serial:
+        return None
+    serial = serial.strip()
+    if serial.startswith("M3") and len(serial) >= 6:
+        return _SERIAL_SKU_COLORWAY.get(serial[3:6])
+    return None
+
+
+def resolve_colorway(
+    override: str | None,
+    detected: str | None,
+    serial: str | None = None,
+) -> str | None:
+    """Manual override wins; otherwise C00C, then the M3 serial SKU."""
+    if override in (COLORWAY_BLACK, COLORWAY_WHITE):
+        return override
+    if detected in (COLORWAY_BLACK, COLORWAY_WHITE):
+        return detected
+    return colorway_from_serial(serial)
+
+
+def parse_model_id(payload: bytes) -> str | None:
+    """Decode a C01C reply. Headphone (1) returns little-endian 0xB170 (`70 b1`)."""
+    if not payload:
+        return None
+    if len(payload) >= 2:
+        value = payload[0] | (payload[1] << 8)
+        if value == MODEL_ID_B170:
+            return "B170"
+        # Some firmwares prefix a count/status byte.
+        if len(payload) >= 3:
+            value = payload[1] | (payload[2] << 8)
+            if value == MODEL_ID_B170:
+                return "B170"
+    text = payload.decode(errors="ignore").upper()
+    if "B170" in text:
+        return "B170"
+    hexed = payload.hex().upper()
+    if "70B1" in hexed or "B170" in hexed:
+        return "B170"
+    return None
+
+
+def is_headphone_name(name: str | None) -> bool:
+    if not name:
+        return False
+    lowered = name.lower()
+    return "nothing headphone (1)" in lowered and "pro" not in lowered
+
+
+def anc_wire_value(mode: int) -> int:
+    return {
+        ANCMode.OFF: _ANC_OFF,
+        ANCMode.TRANSPARENCY: _ANC_TRANSPARENCY,
+        ANCMode.NOISE_CANCELLATION: _ANC_STRONG,
+        ANCMode.HIGH: _ANC_STRONG,
+        ANCMode.MID: _ANC_MEDIUM,
+        ANCMode.LOW: _ANC_WEAK,
+        ANCMode.ADAPTIVE: _ANC_ADAPTIVE,
+    }.get(mode, _ANC_STRONG)
+
+
+def encode_advanced_eq(gains: list[int] | tuple[int, ...], profile: int = 0) -> bytes:
+    lo, hi = ADVANCED_EQ_RANGE
+    values = [max(lo, min(hi, int(g))) for g in list(gains)[:8]]
+    while len(values) < 8:
+        values.append(0)
+    buf = bytearray([profile & 0xFF, 8])
+    buf += struct.pack("<f", 0.0)
+    for gain, freq, typ in zip(values, ADVANCED_EQ_BANDS, ADVANCED_EQ_TYPES, strict=True):
+        buf.append(typ)
+        buf += struct.pack("<fff", float(gain), float(freq), 1.0)
+    return bytes(buf)
+
+
+def decode_advanced_eq(payload: bytes) -> tuple[int, ...] | None:
+    if len(payload) < 6:
+        return None
+    nbands = payload[1]
+    offset = 6
+    gains: list[int] = []
+    for _ in range(nbands):
+        if offset + 13 > len(payload):
+            break
+        gain = struct.unpack_from("<f", payload, offset + 1)[0]
+        gains.append(int(round(gain)))
+        offset += 13
+    if not gains:
+        return None
+    while len(gains) < 8:
+        gains.append(0)
+    return tuple(gains[:8])
+
+
 @dataclass
 class DeviceState:
     left_battery: int = -1
     right_battery: int = -1
     case_battery: int = -1
+    headphone_battery: int = -1
+    left_charging: bool = False
+    right_charging: bool = False
+    case_charging: bool = False
+    headphone_charging: bool = False
     anc_mode: int = ANCMode.OFF
     eq_preset: str = "Balanced"
     in_ear_detection: bool = True
     auto_pause: bool = True
     firmware_version: str = "—"
     serial_number: str = "—"
+    detected_colorway: str | None = None
+    color_id_queried: bool = False
     left_wearing: bool = False
     right_wearing: bool = False
+    headphone_wearing: bool = False
     # None = not yet determined (show all); frozenset = confirmed supported modes
     supported_anc_modes: frozenset | None = None
-    # Model base resolved from the serial, e.g. "B172"; None until known.
+    # Model base resolved from the serial or C01C, e.g. "B172" / "B170".
     model_base: str | None = None
     # Custom-mode parametric gains in dB, as (bass, mid, treble).
     custom_eq: tuple[int, int, int] = (0, 0, 0)
+    advanced_eq: tuple[int, ...] = (0, 0, 0, 0, 0, 0, 0, 0)
+    advanced_eq_enabled: bool = False
+    spatial_mode: str = SPATIAL_OFF
+    bass_enabled: bool = False
+    bass_level: int = 1
+    low_latency: bool = False
+    multipoint: bool = False
+    codec: int = CODEC_AAC
+    button_press_action: int = HP_CONTROL_ACTIONS["Voice assistant"]
+    button_hold_action: int = HP_CONTROL_ACTIONS["Noise control"]
+    roller_hold_action: int = HP_ROLLER_ACTIONS["Noise control"]
+    device_name: str = ""
 
 
 # ── Device class ─────────────────────────────────────────────────────────────
@@ -285,7 +515,7 @@ class NothingDevice(GObject.Object):
     }
     _LOW_BAT_THRESHOLDS = (20, 15, 10, 5)
 
-    def __init__(self, address: str):
+    def __init__(self, address: str, name: str = ""):
         super().__init__()
         self.address = address
         self.state = DeviceState()
@@ -304,6 +534,11 @@ class NothingDevice(GObject.Object):
         self._low_bat_seen: set[str] = set()
         self._wear_both_removed: bool = False
         self._wear_paused: bool = False
+        self._wear_poll_id: int | None = None
+        if name:
+            self.state.device_name = name
+            if is_headphone_name(name):
+                self._apply_model_base("B170")
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -337,6 +572,7 @@ class NothingDevice(GObject.Object):
         self._thread.start()
 
     def disconnect_rfcomm(self):
+        self.stop_wear_poll()
         self._rfcomm_connected = False
         if self._sock:
             try:
@@ -369,11 +605,7 @@ class NothingDevice(GObject.Object):
         if not self._activated:
             return False
         mode = self._anc_pending_mode
-        val = (
-            _ANC_TRANSPARENCY
-            if mode == ANCMode.TRANSPARENCY
-            else (_ANC_OFF if mode == ANCMode.OFF else _ANC_STRONG)
-        )
+        val = anc_wire_value(mode)
         label = ANCMode.LABELS.get(mode, mode)
         self._x55_send(_CMD_SET_NOISE_RED, bytes([0x01, val, 0x00]), label=f"ANC={label}")
         return False
@@ -383,8 +615,75 @@ class NothingDevice(GObject.Object):
         """True when this model exposes listening modes instead of EQ presets."""
         return self.state.model_base in _LISTENING_MODE_MODELS
 
+    @property
+    def is_headphone(self) -> bool:
+        return self.state.model_base in HEADPHONE_MODELS or is_headphone_name(self.state.device_name)
+
+    @property
+    def is_single_unit(self) -> bool:
+        return self.is_headphone or self.state.headphone_battery >= 0
+
     def eq_preset_map(self) -> dict:
-        return LISTENING_MODES if self.uses_listening_mode else EQ_PRESETS
+        if self.uses_listening_mode:
+            return LISTENING_MODES
+        if self.is_headphone:
+            return HEADPHONE_EQ_PRESETS
+        return EQ_PRESETS
+
+    def _apply_serial_colorway(self) -> bool:
+        """Use the M3 serial SKU when C00C is missing or unknown."""
+        if self.state.detected_colorway in (COLORWAY_BLACK, COLORWAY_WHITE) and self.state.color_id_queried:
+            return False
+        color = colorway_from_serial(self.state.serial_number)
+        if color and color != self.state.detected_colorway:
+            self.state.detected_colorway = color
+            _log(f"[protocol] colorway={color} (serial SKU)")
+            return True
+        return False
+
+    def _apply_model_base(self, base: str):
+        if not base or base == self.state.model_base:
+            return
+        self.state.model_base = base
+        _log(f"[protocol] model={base}")
+        if base in HEADPHONE_MODELS:
+            self.state.supported_anc_modes = frozenset(
+                [
+                    ANCMode.OFF,
+                    ANCMode.TRANSPARENCY,
+                    ANCMode.LOW,
+                    ANCMode.MID,
+                    ANCMode.HIGH,
+                    ANCMode.ADAPTIVE,
+                ]
+            )
+            if self.state.anc_mode == ANCMode.NOISE_CANCELLATION:
+                self.state.anc_mode = ANCMode.HIGH
+        pending, self._pending_eq_restore = self._pending_eq_restore, None
+        if pending:
+            self._send_eq_preset(pending, prefix="restore ")
+        if base in _LISTENING_MODE_MODELS:
+            self._x55_send(_CMD_LISTENING_MODE)
+            self._x55_send(_CMD_CUSTOM_EQ)
+        elif base in HEADPHONE_MODELS:
+            self._query_headphone_features()
+
+    def _query_headphone_features(self):
+        if not self._activated:
+            return
+        self._x55_send(_CMD_MODEL_ID)
+        self._x55_send(_CMD_EQ_MODE)
+        self._x55_send(_CMD_CUSTOM_EQ)
+        self._x55_send(_CMD_ADV_EQ_STATUS)
+        self._x55_send(_CMD_ADV_EQ, bytes([0x00]))
+        self._x55_send(_CMD_BASS)
+        self._x55_send(_CMD_SPATIAL)
+        self._x55_send(_CMD_LATENCY)
+        self._x55_send(_CMD_DUAL)
+        self._x55_send(_CMD_CODEC)
+        self._x55_send(_CMD_INEAR)
+        self._x55_send(_CMD_GESTURES)
+        self._x55_send(_CMD_COLOR_ID)
 
     def _send_eq_preset(self, preset: str, prefix: str = ""):
         if self.uses_listening_mode:
@@ -398,8 +697,26 @@ class NothingDevice(GObject.Object):
                 bytes([LISTENING_MODES[preset], 0x00]),
                 label=f"{prefix}listening mode={preset}",
             )
-        else:
-            self._x55_send(_CMD_SET_EQ, bytes([EQ_PRESETS.get(preset, 0)]), label=f"{prefix}EQ={preset}")
+            return
+        preset_map = self.eq_preset_map()
+        if preset not in preset_map:
+            _log(f"[protocol] ignoring unknown preset {preset!r}")
+            return
+        if preset == "Advanced" and self.is_headphone:
+            self._x55_send(_CMD_SET_ADV_EQ_STATUS, bytes([0x01, 0x00]), label=f"{prefix}EQ=Advanced")
+            self._x55_send(_CMD_ADV_EQ, bytes([0x00]))
+            return
+        if self.is_headphone:
+            self._x55_send(_CMD_SET_ADV_EQ_STATUS, bytes([0x00, 0x00]), label="advanced EQ off")
+            self._x55_send(
+                _CMD_SET_EQ,
+                bytes([preset_map[preset], 0x00]),
+                label=f"{prefix}EQ={preset}",
+            )
+            if preset == "Custom":
+                self._x55_send(_CMD_CUSTOM_EQ)
+            return
+        self._x55_send(_CMD_SET_EQ, bytes([preset_map.get(preset, 0)]), label=f"{prefix}EQ={preset}")
 
     def set_custom_eq(self, bass: int, mid: int, treble: int):
         """Write the 3-band curve used by the Custom listening mode."""
@@ -419,6 +736,20 @@ class NothingDevice(GObject.Object):
             bytes(buf),
             label=f"custom EQ bass={bass:+d} mid={mid:+d} treble={treble:+d}",
         )
+        if self.is_headphone:
+            self._x55_send(_CMD_SET_EQ, bytes([EQ_PRESETS["Custom"], 0x00]), label="EQ=Custom")
+
+    def set_advanced_eq(self, gains: list[int] | tuple[int, ...]):
+        encoded = encode_advanced_eq(gains)
+        decoded = decode_advanced_eq(encoded) or tuple(int(g) for g in gains)
+        self.state.advanced_eq = decoded
+        self.state.advanced_eq_enabled = True
+        self.state.eq_preset = "Advanced"
+        GLib.idle_add(self.emit, "state-changed")
+        if not self._activated:
+            return
+        self._x55_send(_CMD_SET_ADV_EQ_STATUS, bytes([0x01, 0x00]), label="advanced EQ on")
+        self._x55_send(_CMD_SET_ADV_EQ, encoded, label="advanced EQ curve")
 
     def set_eq_preset(self, preset: str):
         self.state.eq_preset = preset
@@ -433,6 +764,101 @@ class NothingDevice(GObject.Object):
     def set_in_ear_detection(self, enabled: bool):
         self.state.in_ear_detection = enabled
         GLib.idle_add(self.emit, "state-changed")
+        if not self._activated:
+            return
+        self._x55_send(
+            _CMD_SET_INEAR,
+            bytes([0x01, 0x01, 0x01 if enabled else 0x00]),
+            label=f"wear detection={'on' if enabled else 'off'}",
+        )
+
+    def set_spatial_mode(self, mode: str):
+        mode = mode.lower()
+        if mode in ("head tracking", "head-tracked", "headtracked", "tracking"):
+            mode = SPATIAL_HEAD
+        if mode not in SPATIAL_MODES:
+            return
+        self.state.spatial_mode = mode
+        GLib.idle_add(self.emit, "state-changed")
+        if not self._activated:
+            return
+        payload = {
+            SPATIAL_OFF: bytes([0x00, 0x00]),
+            SPATIAL_FIXED: bytes([0x01, 0x00]),
+            SPATIAL_HEAD: bytes([0x01, 0x01]),
+        }[mode]
+        self._x55_send(_CMD_SET_SPATIAL, payload, label=f"spatial={mode}")
+
+    def set_bass_boost(self, enabled: bool, level: int | None = None):
+        if level is None:
+            level = self.state.bass_level
+        level = max(1, min(5, int(level)))
+        self.state.bass_enabled = bool(enabled)
+        self.state.bass_level = level
+        GLib.idle_add(self.emit, "state-changed")
+        if not self._activated:
+            return
+        wire = level * 2
+        self._x55_send(
+            _CMD_SET_BASS,
+            bytes([0x01 if enabled else 0x00, wire]),
+            label=f"bass={'on' if enabled else 'off'} level={level}",
+        )
+
+    def set_low_latency(self, enabled: bool):
+        self.state.low_latency = bool(enabled)
+        GLib.idle_add(self.emit, "state-changed")
+        if not self._activated:
+            return
+        self._x55_send(_CMD_SET_LATENCY, bytes([0x01 if enabled else 0x02]), label=f"latency={enabled}")
+
+    def set_multipoint(self, enabled: bool):
+        self.state.multipoint = bool(enabled)
+        GLib.idle_add(self.emit, "state-changed")
+        if not self._activated:
+            return
+        self._x55_send(_CMD_SET_DUAL, bytes([0x01 if enabled else 0x00]), label=f"multipoint={enabled}")
+
+    def set_codec(self, codec: int | str):
+        if isinstance(codec, str):
+            codec = CODEC_LDAC if codec.lower() == "ldac" else CODEC_AAC
+        codec = CODEC_LDAC if int(codec) == CODEC_LDAC else CODEC_AAC
+        self.state.codec = codec
+        GLib.idle_add(self.emit, "state-changed")
+        if not self._activated:
+            return
+        self._x55_send(_CMD_SET_CODEC, bytes([codec]), label=f"codec={CODEC_NAMES[codec]}")
+
+    def set_control_action(self, slot: str, action: str | int):
+        if isinstance(action, str):
+            table = HP_ROLLER_ACTIONS if slot == "roller_hold" else HP_CONTROL_ACTIONS
+            if action not in table:
+                return
+            action_id = table[action]
+        else:
+            action_id = int(action)
+        mapping = {
+            "button_press": HP_CTRL_BUTTON_PRESS,
+            "button_hold": HP_CTRL_BUTTON_HOLD,
+            "roller_hold": HP_CTRL_ROLLER_HOLD,
+        }
+        if slot not in mapping:
+            return
+        if slot == "button_press":
+            self.state.button_press_action = action_id
+        elif slot == "button_hold":
+            self.state.button_hold_action = action_id
+        else:
+            self.state.roller_hold_action = action_id
+        GLib.idle_add(self.emit, "state-changed")
+        if not self._activated:
+            return
+        side, control, gesture = mapping[slot]
+        self._x55_send(
+            _CMD_SET_GESTURES,
+            bytes([0x01, side, control, gesture, action_id]),
+            label=f"control {slot}={action_id}",
+        )
 
     # ── Channel discovery ─────────────────────────────────────────────────────
 
@@ -648,7 +1074,7 @@ class NothingDevice(GObject.Object):
         elif cmd_id == _CMD_SET_ACTIVATED:
             _log(f"[RX INFO] activation ACK payload={payload.hex()}")
             if not self._activated:
-                GLib.timeout_add(2000, self._poll_earphone_status)
+                self._start_wear_poll()
             self._activated = True
             from . import profiles
 
@@ -660,6 +1086,11 @@ class NothingDevice(GObject.Object):
             self._x55_send(_CMD_EARPHONE)
             self._x55_send(_CMD_HOST_VERSION)
             self._x55_send(_CMD_REMOTE_CONF)
+            self._x55_send(_CMD_MODEL_ID)
+            self._x55_send(_CMD_EQ_MODE)
+            self._x55_send(_CMD_INEAR)
+            if self.is_headphone:
+                self._query_headphone_features()
             self._restore_profile()
         elif cmd_id in (_CMD_BATTERY, _EVT_BATTERY):
             changed = self._parse_battery(payload)
@@ -695,15 +1126,91 @@ class NothingDevice(GObject.Object):
                 _log(f"[protocol] serial={sn!r}")
                 changed = True
                 base = _resolve_model_base(sn)
-                if base and base != self.state.model_base:
-                    self.state.model_base = base
-                    _log(f"[protocol] model={base}")
-                    pending, self._pending_eq_restore = self._pending_eq_restore, None
-                    if pending:
-                        self._send_eq_preset(pending, prefix="restore ")
-                    if base in _LISTENING_MODE_MODELS:
-                        self._x55_send(_CMD_LISTENING_MODE)
-                        self._x55_send(_CMD_CUSTOM_EQ)
+                if base:
+                    self._apply_model_base(base)
+                    changed = True
+                if self._apply_serial_colorway():
+                    changed = True
+        elif cmd_id == _CMD_COLOR_ID:
+            self.state.color_id_queried = True
+            color = parse_color_id(payload)
+            if color:
+                if color != self.state.detected_colorway:
+                    self.state.detected_colorway = color
+                    _log(f"[protocol] colorway={color} (C00C)")
+                    changed = True
+            elif self._apply_serial_colorway():
+                changed = True
+        elif cmd_id == _CMD_MODEL_ID:
+            base = parse_model_id(payload)
+            if base:
+                self._apply_model_base(base)
+                changed = True
+        elif cmd_id == _CMD_EQ_MODE:
+            if payload:
+                name = EQ_PRESET_NAMES.get(payload[0])
+                if self.state.advanced_eq_enabled:
+                    name = "Advanced"
+                if name and name != self.state.eq_preset:
+                    self.state.eq_preset = name
+                    _log(f"[protocol] EQ -> {name} (wire val {payload[0]})")
+                    changed = True
+        elif cmd_id == _CMD_INEAR:
+            parsed = self._parse_inear(payload)
+            changed = parsed or changed
+        elif cmd_id == _CMD_GESTURES:
+            changed = self._parse_gestures(payload) or changed
+        elif cmd_id == _CMD_BASS:
+            if len(payload) >= 2:
+                enabled = bool(payload[0])
+                wire = payload[1]
+                level = max(1, min(5, (wire // 2) if wire >= 2 else 1))
+                if enabled != self.state.bass_enabled or level != self.state.bass_level:
+                    self.state.bass_enabled = enabled
+                    self.state.bass_level = level
+                    changed = True
+        elif cmd_id == _CMD_SPATIAL:
+            if len(payload) >= 2:
+                if payload[0] == 0:
+                    mode = SPATIAL_OFF
+                elif payload[1]:
+                    mode = SPATIAL_HEAD
+                else:
+                    mode = SPATIAL_FIXED
+                if mode != self.state.spatial_mode:
+                    self.state.spatial_mode = mode
+                    changed = True
+        elif cmd_id == _CMD_LATENCY:
+            if payload:
+                enabled = payload[0] == 1
+                if enabled != self.state.low_latency:
+                    self.state.low_latency = enabled
+                    changed = True
+        elif cmd_id == _CMD_DUAL:
+            if payload:
+                enabled = bool(payload[0])
+                if enabled != self.state.multipoint:
+                    self.state.multipoint = enabled
+                    changed = True
+        elif cmd_id == _CMD_CODEC:
+            if payload:
+                codec = CODEC_LDAC if payload[0] == CODEC_LDAC else CODEC_AAC
+                if codec != self.state.codec:
+                    self.state.codec = codec
+                    changed = True
+        elif cmd_id == _CMD_ADV_EQ_STATUS:
+            if payload:
+                enabled = bool(payload[0])
+                if enabled != self.state.advanced_eq_enabled:
+                    self.state.advanced_eq_enabled = enabled
+                    if enabled:
+                        self.state.eq_preset = "Advanced"
+                    changed = True
+        elif cmd_id == _CMD_ADV_EQ:
+            decoded = decode_advanced_eq(payload)
+            if decoded and decoded != self.state.advanced_eq:
+                self.state.advanced_eq = decoded
+                changed = True
         elif cmd_id == _CMD_SET_NOISE_RED:
             _log(f"[RX INFO] ANC set ACK: {payload.hex()}")
         elif cmd_id == _CMD_SET_EQ:
@@ -745,25 +1252,40 @@ class NothingDevice(GObject.Object):
             btype = payload[i]
             bval = payload[i + 1]
             pct = bval & 0x7F
+            charging = bool(bval & 0x80)
             if btype == _BAT_STEREO:
-                # Single-unit device (headphones). Mirror onto both sides so the
-                # existing UI and CLI, which only know left/right/case, show it.
-                if pct != self.state.left_battery:
+                # Single-unit device (headphones). Mirror onto both sides so
+                # wear/MPRIS helpers that still look at left/right keep working.
+                if (
+                    pct != self.state.headphone_battery
+                    or charging != self.state.headphone_charging
+                    or pct != self.state.left_battery
+                ):
+                    self.state.headphone_battery = pct
+                    self.state.headphone_charging = charging
                     self.state.left_battery = pct
                     self.state.right_battery = pct
+                    self.state.left_charging = charging
+                    self.state.right_charging = charging
                     self._check_low_battery("stereo", pct, "Headphone")
                     changed = True
                 continue
-            if btype == _BAT_LEFT and pct != self.state.left_battery:
+            left_changed = pct != self.state.left_battery or charging != self.state.left_charging
+            right_changed = pct != self.state.right_battery or charging != self.state.right_charging
+            case_changed = pct != self.state.case_battery or charging != self.state.case_charging
+            if btype == _BAT_LEFT and left_changed:
                 self.state.left_battery = pct
+                self.state.left_charging = charging
                 self._check_low_battery("left", pct, "Left earbud")
                 changed = True
-            elif btype == _BAT_RIGHT and pct != self.state.right_battery:
+            elif btype == _BAT_RIGHT and right_changed:
                 self.state.right_battery = pct
+                self.state.right_charging = charging
                 self._check_low_battery("right", pct, "Right earbud")
                 changed = True
-            elif btype == _BAT_CASE and pct != self.state.case_battery:
+            elif btype == _BAT_CASE and case_changed:
                 self.state.case_battery = pct
+                self.state.case_charging = charging
                 self._check_low_battery("case", pct, "Case")
                 changed = True
         if changed:
@@ -789,6 +1311,13 @@ class NothingDevice(GObject.Object):
                     mode = ANCMode.TRANSPARENCY
                 elif val == _ANC_OFF or val == 0:
                     mode = ANCMode.OFF
+                elif self.is_headphone:
+                    mode = {
+                        _ANC_STRONG: ANCMode.HIGH,
+                        _ANC_MEDIUM: ANCMode.MID,
+                        _ANC_WEAK: ANCMode.LOW,
+                        _ANC_ADAPTIVE: ANCMode.ADAPTIVE,
+                    }.get(val, ANCMode.HIGH)
                 else:
                     mode = ANCMode.NOISE_CANCELLATION
                 if mode != self.state.anc_mode:
@@ -803,7 +1332,21 @@ class NothingDevice(GObject.Object):
         # First time we see a level entry, lock in supported modes.
         # val 1–4 = ANC strength present → all three modes are available.
         # val 0 or 0xFE = no ANC strength → device only supports Off + Transparency.
-        if level_val is not None and self.state.supported_anc_modes is None:
+        if self.is_headphone:
+            modes = frozenset(
+                [
+                    ANCMode.OFF,
+                    ANCMode.TRANSPARENCY,
+                    ANCMode.LOW,
+                    ANCMode.MID,
+                    ANCMode.HIGH,
+                    ANCMode.ADAPTIVE,
+                ]
+            )
+            if self.state.supported_anc_modes != modes:
+                self.state.supported_anc_modes = modes
+                changed = True
+        elif level_val is not None and self.state.supported_anc_modes is None:
             if 1 <= level_val <= 4:
                 modes = frozenset([ANCMode.OFF, ANCMode.NOISE_CANCELLATION, ANCMode.TRANSPARENCY])
             else:
@@ -836,7 +1379,12 @@ class NothingDevice(GObject.Object):
                 # Mirror it onto both sides so wear-based pause/resume, which
                 # tests left and right, behaves correctly.
                 worn = bool(val & 0x04)
-                if worn != self.state.left_wearing or worn != self.state.right_wearing:
+                if (
+                    worn != self.state.headphone_wearing
+                    or worn != self.state.left_wearing
+                    or worn != self.state.right_wearing
+                ):
+                    self.state.headphone_wearing = worn
                     self.state.left_wearing = worn
                     self.state.right_wearing = worn
                     changed = True
@@ -853,6 +1401,49 @@ class NothingDevice(GObject.Object):
         if changed:
             _log(f"[protocol] wearing L={self.state.left_wearing} R={self.state.right_wearing}")
             self._check_wear_mpris()
+        return changed
+
+    def _parse_inear(self, payload: bytes) -> bool:
+        # C00E: [count][(feature_id, flag)...]; feature 1 = wear detection
+        if not payload:
+            return False
+        enabled = None
+        if len(payload) >= 3 and payload[0] <= 16:
+            count = payload[0]
+            for i in range(count):
+                off = 1 + i * 2
+                if off + 1 >= len(payload):
+                    break
+                if payload[off] == 1:
+                    enabled = bool(payload[off + 1])
+                    break
+        elif len(payload) >= 1:
+            enabled = bool(payload[0])
+        if enabled is None or enabled == self.state.in_ear_detection:
+            return False
+        self.state.in_ear_detection = enabled
+        return True
+
+    def _parse_gestures(self, payload: bytes) -> bool:
+        # C018: [count][(side, control, gesture, action)...]
+        if len(payload) < 5:
+            return False
+        count = payload[0]
+        changed = False
+        for i in range(count):
+            off = 1 + i * 4
+            if off + 3 >= len(payload):
+                break
+            side, control, gesture, action = payload[off : off + 4]
+            if (side, control, gesture) == HP_CTRL_BUTTON_PRESS and action != self.state.button_press_action:
+                self.state.button_press_action = action
+                changed = True
+            elif (side, control, gesture) == HP_CTRL_BUTTON_HOLD and action != self.state.button_hold_action:
+                self.state.button_hold_action = action
+                changed = True
+            elif (side, control, gesture) == HP_CTRL_ROLLER_HOLD and action != self.state.roller_hold_action:
+                self.state.roller_hold_action = action
+                changed = True
         return changed
 
     # ── Legacy 0x03 frame handling (status-only fallback) ────────────────────
@@ -906,13 +1497,9 @@ class NothingDevice(GObject.Object):
             return
         if "anc" in p:
             anc = p["anc"]
-            wire = (
-                _ANC_TRANSPARENCY
-                if anc == ANCMode.TRANSPARENCY
-                else _ANC_OFF
-                if anc == ANCMode.OFF
-                else _ANC_STRONG
-            )
+            if self.is_headphone and anc == ANCMode.NOISE_CANCELLATION:
+                anc = ANCMode.HIGH
+            wire = anc_wire_value(anc)
             self._x55_send(
                 _CMD_SET_NOISE_RED, bytes([0x01, wire, 0x00]), label=f"restore ANC={ANCMode.LABELS.get(anc)}"
             )
@@ -987,28 +1574,48 @@ class NothingDevice(GObject.Object):
                     daemon=True,
                 ).start()
 
+    def resume_wear_poll(self):
+        self._start_wear_poll()
+
+    def _start_wear_poll(self):
+        if self._wear_poll_id is not None or not self._rfcomm_connected or not _UI_VISIBLE:
+            return
+        self._wear_poll_id = GLib.timeout_add(_WEAR_POLL_MS, self._poll_earphone_status)
+
+    def stop_wear_poll(self):
+        if self._wear_poll_id is not None:
+            GLib.source_remove(self._wear_poll_id)
+            self._wear_poll_id = None
+
     def _poll_earphone_status(self):
-        # The firmware only computes a fresh per-bud snapshot when asked; the
-        # pushed EVT frames carry stale placeholder entries for the bud that
-        # didn't change. Polling keeps both buds' wearing state accurate.
-        if not self._rfcomm_connected:
+        # Firmware snapshots are event-driven via EVT_STATUS; this slower poll
+        # only runs while the window is visible. Hidden/tray mode relies on
+        # device events instead of a 2 s wakeup.
+        self._wear_poll_id = None
+        if not self._rfcomm_connected or not _UI_VISIBLE:
             return False
         self._x55_send(_CMD_EARPHONE)
-        return True
+        self._wear_poll_id = GLib.timeout_add(_WEAR_POLL_MS, self._poll_earphone_status)
+        return False
 
     def _activation_fallback(self):
         if not self._activated and self._rfcomm_connected:
             _log("[protocol] activation ACK not received within 3s — sending GET queries")
             self._activated = True
-            GLib.timeout_add(2000, self._poll_earphone_status)
+            self._start_wear_poll()
             self._x55_send(_CMD_BATTERY)
             self._x55_send(_CMD_NOISE_RED, bytes([0x03]))
             self._x55_send(_CMD_EARPHONE)
             self._x55_send(_CMD_HOST_VERSION)
             self._x55_send(_CMD_REMOTE_CONF)
+            self._x55_send(_CMD_MODEL_ID)
+            self._x55_send(_CMD_EQ_MODE)
+            if self.is_headphone:
+                self._query_headphone_features()
         return False
 
     def _handle_disconnect(self):
+        self.stop_wear_poll()
         self._rfcomm_connected = False
         self._sock = None
         self._activated = False
